@@ -1,0 +1,20 @@
+# SHTORMI MATTER RARA v1.0 — Discovery / Grill closure
+v0.2 | 2026-12-21. Product decisions approved; technical hypotheses not validated. Companion SPEC and ADRs normative for current scope; v0.1 archived as historical research.
+
+## Product thesis
+Turn one sound into a playable instrument in seconds, then transform it into a texture. Personal use and sharing with friends, not market monetization. Primary workflow FL Studio on Windows. Compare with built-in Granulizer/DirectWave, Pigments, Current, Phase Plant, FORM, Portal and Granulator III; existence of alternatives is not proof of unmet need. Prior desk research only, no hands-on benchmark or interviews. New FX references bx_saturator, Decimort, OTT, exciter and stereo imaging are functional inspiration, not copied algorithms or UI. Success: owner can create and reuse original patches without external sample dependencies.
+
+## Grill decisions
+Approved three playback modes, two parallel engines (A classic OR independent pitch; B granular), one source, mix; four formats; 16 voices, mono/legato/glide, 60s, 44.1–96kHz, 2x/4x oversampling, resize, undo/redo, randomize, FX reorder, no telemetry, ZIP. Approved granular controls, 2 LFO/2 ADSR/4 macros/matrix, portable .matter, 11 FX, dystopian industrial/generative UI. No implementation permission. Prototype/MVP/1.0 separation prevents scope inflation in initial slices.
+
+## Framework and zero budget
+Prefer iPlug2 (permissive license) subject to clean build, VST3 SDK compatibility, host state and automation, DPI/drag-drop and actual dependency/license audit. JUCE Starter is fallback only if current terms permit intended distribution without cost; GPL route requires compliance, not a private-source shortcut. Direct SDK increases engineering cost; Rust framework bindings require license review. Use MSVC Community or Build Tools subject to terms; native iPlug2 project build first, CMake/CTest for standalone DSP where feasible; do not assume CMake support for all iPlug2 targets. No paid SDK, signing, CI overage or assets. Pin commits and record notices. VST3 SDK MIT version candidate, verify actual bundled SDK and trademark rules. No redistribution of third-party samples without rights.
+
+## Technical research decisions
+YIN first, compare McLeod on corpus; uncertainty/manual for chords/noise. Classic fractional resampling with bandlimited quality evaluation; granular Hann overlap-add and fixed pools; independent pitch candidate Signalsmith Stretch (MIT, verify pin), compare latency, formants, CPU and offline consistency. Rubber Band dual license not default. TPT filter, LFO tremolo, fractional delay chorus/delay, algorithmic reverb. M/S encode/decode, band split and nonlinear shaping with oversampling; decimator quantization and sample/hold; exciter band-limited harmonics; dynamics crossover/compression, stereo width and limiter. Do not promise identical proprietary sound. Native IGraphics first; optional Skia/GPU backend after benchmark; TouchDesigner aesthetic only, no runtime dependency. UI reads bounded snapshots, never drives audio clock.
+
+## Risks / gates
+Critical: RT ownership/reclamation, host state size, independent pitch latency, plugin SDK/license. High: aliasing, FX feedback, modulation/reorder races, GPU/DAW stability, scope. Mitigation: isolated spikes, bounded pools, safe state swaps, explicit latency and tail contracts, deterministic fixtures, actual FL sessions. Reference hardware, installed FL version, compiler and exact pinned dependencies unknown. No code, benchmark or license clearance yet. See ADRs for decisions and blockers.
+
+## Sources to verify at Gate 0
+https://github.com/iPlug2/iPlug2 ; https://juce.com/legal/ ; https://github.com/steinbergmedia/vst3sdk ; https://github.com/Signalsmith-Audio/signalsmith-stretch ; https://github.com/Tracktion/pluginval ; https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/ ; YIN: https://doi.org/10.1121/1.1458024 . These are technical reference entry points, not a fresh verification of current license terms in this revision.
