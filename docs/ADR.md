@@ -18,3 +18,6 @@
 
 ## Logical boundaries
 HostAdapter → ParameterRegistry / StateCodec → AudioEngine → VoicePool → EngineA / EngineB → VoiceFilter → VoiceMix → FxRack → Limiter. AssetService → Decoder / PitchAnalyzer / WaveformBuilder → immutable asset handoff. Editor → commands/parameter gestures; reads meter/particle snapshots. AudioEngine has no dependency on UI, filesystem or host-specific types. StateCodec and asset parsing outside callback. Shared contracts owned by coordinator; no concurrent edits to same files. No claim these modules exist yet.
+
+## ADR002 build-strategy clarification (2026-12-23)
+Use CMake to generate native Visual Studio/MSBuild x64 Release targets via the pinned iPlug2 CMake API. C++20 is set before iPlug2 inclusion. Separate headless DSP library and CTest remain host/UI-independent. Only VST3 / native IGraphics; deployment OFF. No template code or assets. WIL and WebView2 configure-only inputs are pinned and prepared on E: because the framework eagerly resolves them on Windows. Local prerequisites now confirmed; build/host compatibility remains a MAT-002 gate.
