@@ -132,5 +132,6 @@ inline DecodeResult decodeAudio(std::span<const std::uint8_t> b) {
   return {a,DecodeError::none};
 }
 DecodeResult decodeMp3(std::span<const std::uint8_t> bytes);
+DecodeResult decodeFlac(std::span<const std::uint8_t> bytes);
 DecodeResult decodeFile(const std::filesystem::path& path);
 } // namespace rara

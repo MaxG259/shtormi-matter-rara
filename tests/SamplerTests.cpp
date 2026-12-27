@@ -26,10 +26,10 @@ int main(){
   core.reset(48000.,p);core.queue({32,0,69,127,MidiKind::noteOn});
   auto an=allocs.load(),fn=frees.load();core.render(outputs,2,8192,&view,p);
   CHECK(allocs.load()==an&&frees.load()==fn);CHECK(core.active()==1);
-  CHECK(std::all_of(l.begin(),l.begin()+32,[](double v){return v==0.;}));
+  CHECK(std::all_of(l.begin(),l.begin()+32+corrosionLatency,[](double v){return v==0.;}));
   CHECK(crossings(l,8192)>=74&&crossings(l,8192)<=75);
   for(unsigned i=100;i<500;++i)CHECK(std::abs(r[i]-.5*l[i])<1e-7);
-  core.queue({0,0,69,0,MidiKind::noteOff});core.render(outputs,2,128,&view,p);CHECK(core.active()==0&&l[0]==0.);
+  core.queue({0,0,69,0,MidiKind::noteOff});core.render(outputs,2,128,&view,p);CHECK(core.active()==0&&std::all_of(l.begin()+corrosionLatency,l.begin()+128,[](double v){return v==0.;}));
   core.reset(48000.,p);core.queue({0,0,81,127,MidiKind::noteOn});core.render(outputs,2,8192,&view,p);CHECK(crossings(l,8192)>=149&&crossings(l,8192)<=151);
   core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.queue({0,0,0,16383,MidiKind::bend});core.render(outputs,2,8192,&view,p);CHECK(crossings(l,8192)>=80&&crossings(l,8192)<=85);
   auto shifted=view;shifted.root=81.;shifted.epoch=2;core.reset(48000.,p);core.queue({0,0,81,127,MidiKind::noteOn});core.render(outputs,2,8192,&shifted,p);CHECK(crossings(l,8192)>=74&&crossings(l,8192)<=75);
@@ -43,10 +43,11 @@ int main(){
   for(unsigned i=0;i<400;++i)ramp->samples[i]=float(-.7+1.4*i/399.);
   PlaybackView loop{ramp,0,400,69.,4};p[pLoop]=1;p[pCrossfade]=2.;
   core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.render(outputs,2,2048,&loop,p);
-  double jump=0.;for(int i=1;i<2048;++i)jump=std::max(jump,std::abs(l[i]-l[i-1]));CHECK(jump<.02);
+  CHECK(std::all_of(l.begin(),l.begin()+corrosionLatency,[](double v){return v==0.;})&&std::abs(l[corrosionLatency])>.1);
+  double jump=0.;for(int i=corrosionLatency+1;i<2048;++i)jump=std::max(jump,std::abs(l[i]-l[i-1]));CHECK(jump<.02);
   // 16 voice bound, deterministic steal and channel panic.
   core.reset(48000.,p);for(int i=0;i<20;++i)core.queue({0,0,48+i,127,MidiKind::noteOn});core.render(outputs,2,128,&view,p);CHECK(core.active()==16);
-  core.queue({4,0,0,0,MidiKind::allOff});core.render(outputs,2,128,&view,p);CHECK(core.active()==0&&std::all_of(l.begin()+4,l.begin()+128,[](double v){return v==0.;}));
+  core.queue({4,0,0,0,MidiKind::allOff});core.render(outputs,2,128,&view,p);CHECK(core.active()==0&&std::all_of(l.begin()+4+corrosionLatency,l.begin()+128,[](double v){return v==0.;}));
   p[pLoop]=0;p[pAttack]=20;p[pDecay]=20;p[pSustain]=50;p[pRelease]=20;
   core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.render(outputs,2,128,&view,p);CHECK(std::abs(l[10])<.01);
   core.queue({0,0,69,0,MidiKind::noteOff});core.render(outputs,2,2048,&view,p);CHECK(core.active()==0);

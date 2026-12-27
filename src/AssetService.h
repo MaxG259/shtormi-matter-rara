@@ -10,7 +10,7 @@
 #include <stdexcept>
 namespace rara {
 enum class ImportStatus { empty,loading,ready,error };
-struct ManualRoot {int midi=60,cents=0;};
+struct ManualRoot {int midi=60,cents=0;bool operator==(const ManualRoot&)const=default;};
 inline bool validManual(ManualRoot r) noexcept {return r.midi>=0&&r.midi<=127&&r.cents>=-100&&r.cents<=100;}
 struct AssetSnapshot {
   Asset asset;ImportStatus status=ImportStatus::empty;DecodeError error=DecodeError::none;
@@ -22,7 +22,7 @@ struct PlaybackView {
   Asset asset;
   std::uint32_t trimStart=0,trimEnd=0;
   double root=60.;
-  std::uint64_t epoch=0;
+  std::uint64_t epoch=0;double detectedHz=0.;
 };
 // All calls except acquireAudio/releaseAudio are non-real-time. A single worker and a
 // single pending request bound memory; superseded jobs cannot publish. Audio never
@@ -52,6 +52,16 @@ public:
     auto next=snapshot();if(next.revision!=revision||next.status==ImportStatus::loading||!next.asset||start>=end||end>next.asset->frames)return false;
     try{next.trimStart=start;next.trimEnd=end;next.pitch=analyzePitch(*next.asset,start,end);std::lock_guard lock(mutex_);if(snapshot_.revision!=revision)return false;++next.revision;++next.editRevision;publish(std::move(next));return true;}catch(...){return false;}
   }
+  // Non-RT edit transaction for undo/redo of trim and manual root on the same
+  // immutable asset. Compare revision both before analysis and before publication.
+  bool editSample(std::uint32_t start,std::uint32_t end,std::optional<ManualRoot> root,std::uint64_t revision) {
+    auto next=snapshot();if(next.revision!=revision||next.status==ImportStatus::loading||!next.asset||start>=end||end>next.asset->frames||(root&&!validManual(*root)))return false;
+    try{
+      if(start!=next.trimStart||end!=next.trimEnd)next.pitch=analyzePitch(*next.asset,start,end);
+      next.trimStart=start;next.trimEnd=end;next.manual=root;
+      std::lock_guard lock(mutex_);if(snapshot_.revision!=revision)return false;++next.revision;++next.editRevision;publish(std::move(next));return true;
+    }catch(...){return false;}
+  }
   bool setManual(std::optional<ManualRoot> root,std::uint64_t revision) {
     std::lock_guard lock(mutex_);if(snapshot_.revision!=revision||snapshot_.status==ImportStatus::loading||!snapshot_.asset||(root&&!validManual(*root)))return false;
     try{auto next=snapshot_;next.manual=root;++next.revision;++next.editRevision;publish(std::move(next));return true;}catch(...){return false;}
@@ -65,7 +75,7 @@ public:
 private:
   struct Job {std::uint64_t generation;std::filesystem::path path;};
   void publish(AssetSnapshot next) {
-    auto view=next.asset?std::make_shared<const PlaybackView>(PlaybackView{next.asset,next.trimStart,next.trimEnd,next.root(),++epoch_}):nullptr;
+    auto view=next.asset?std::make_shared<const PlaybackView>(PlaybackView{next.asset,next.trimStart,next.trimEnd,next.root(),++epoch_,next.pitch.certain?next.pitch.hz:0.}):nullptr;
     auto previous=std::move(view_);view_=std::move(view);snapshot_=std::move(next);
     published_.store(view_.get());
     if(retired_.get()!=hazard_.load())retired_.reset();

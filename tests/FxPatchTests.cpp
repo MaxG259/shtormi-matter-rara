@@ -26,7 +26,7 @@ int main(int argc,char** argv){
   }
   auto p=defaults();FilterControls fc;fc.reset(48000.,p);TptFilter filt;auto f=filt.process({.25,-.6},fc.next());CHECK(f.l==.25&&f.r==-.6);
   FxRack rack;rack.reset(48000.,p);auto alloc=allocs.load(),free=frees.load();
-  for(int n=0;n<2000;++n){Stereo x{std::sin(n*.1),std::cos(n*.1)};auto y=rack.process(x);CHECK(x.l==y.l&&x.r==y.r);}
+  for(int n=0;n<2000;++n){Stereo x{std::sin(n*.1),std::cos(n*.1)};auto y=rack.process(x);Stereo expected=n<corrosionLatency?Stereo{}:Stereo{std::sin((n-corrosionLatency)*.1),std::cos((n-corrosionLatency)*.1)};CHECK(expected.l==y.l&&expected.r==y.r);}
   CHECK(allocs.load()==alloc&&frees.load()==free);
   CHECK(syncedSeconds(120.,2)==.5&&syncedSeconds(60.,2)==1.&&syncedSeconds(0.,2)==.5);
   // Tremolo sync at 120 BPM quarter = 2 Hz, modulation continues.
@@ -38,10 +38,10 @@ int main(int argc,char** argv){
   // Delay impulse aligned to an in-samples time, dry bypass, feedback and BPM fallback.
   p=defaults();p[pDelayOn]=1;p[pDelayTime]=100;p[pDelayMix]=100;p[pDelayFeedback]=50;rack.reset(48000.,p);
   double at=0.,repeat=0.,pre=0.;
-  for(int i=0;i<12000;++i){auto y=rack.process({i==0?1.:0.,0.});if(i<4800)pre=std::max(pre,std::abs(y.l));if(i==4800)at=y.l;if(i==9600)repeat=y.l;}
+  for(int i=0;i<12000;++i){auto y=rack.process({i==0?1.:0.,0.});if(i<4800+corrosionLatency)pre=std::max(pre,std::abs(y.l));if(i==4800+corrosionLatency)at=y.l;if(i==9600+corrosionLatency)repeat=y.l;}
   CHECK(pre==0.&&at>.99&&repeat>.4&&repeat<.5);
   p[pDelaySync]=1;p[pDelayDivision]=2;rack.begin(p,0.);CHECK(rack.delaySamples()==24000.);rack.begin(p,60.);CHECK(rack.delaySamples()==48000.);
-  p[pDelayOn]=0;rack.begin(p,120.);for(int i=0;i<10000;++i)rack.process({0.,0.});CHECK(rack.process({.23,-.33}).l==.23);
+  p[pDelayOn]=0;rack.begin(p,120.);for(int i=0;i<10000;++i)rack.process({0.,0.});rack.process({.23,-.33});for(int i=1;i<corrosionLatency;++i)CHECK(rack.process({}).l==0.);CHECK(rack.process({}).l==.23);
   // Chorus modulation / stereo, reverb tail and finite bounded feedback.
   p=defaults();p[pChorusOn]=1;p[pChorusDepth]=12;p[pChorusMix]=100;rack.reset(48000.,p);double cl=0.,cr=0.,difference=0.;
   for(int i=0;i<3000;++i){auto y=rack.process({i==0?1.:0.,i==0?1.:0.});cl+=std::abs(y.l);cr+=std::abs(y.r);difference+=std::abs(y.l-y.r);}
@@ -50,7 +50,7 @@ int main(int argc,char** argv){
   double tail=0.;for(int i=0;i<48000;++i){auto y=rack.process({i==0?1.:0.,0.});if(i>4800)tail+=std::abs(y.l)+std::abs(y.r);CHECK(std::isfinite(y.l)&&std::isfinite(y.r));}CHECK(tail>.01);
   // 30-second bounded idle cutoff, including saturated delay feedback and maximum decay.
   p[pDelayOn]=1;p[pDelayMix]=100;p[pDelayFeedback]=90;p[pDelayTime]=200;p[pReverbDecay]=8;rack.reset(48000.,p);
-  for(int i=0;i<48000*31;++i){auto y=rack.process({i==0?1.:0.,0.});CHECK(std::isfinite(y.l)&&std::abs(y.l)<=8.);if(i>48000*30+1)CHECK(y.l==0.&&y.r==0.);}
+  for(int i=0;i<48000*31;++i){auto y=rack.process({i==0?1.:0.,0.});CHECK(std::isfinite(y.l)&&std::abs(y.l)<=8.);if(i>48000*30+1+corrosionLatency)CHECK(y.l==0.&&y.r==0.);}
   // Full rack through loaded sampler, extreme parameter automation and tempo on all rates.
   auto asset=std::make_shared<SampleAsset>();asset->rate=44100;asset->channels=2;asset->frames=44100;asset->samples.resize(asset->frames*2);
   for(std::size_t i=0;i<asset->frames;++i){asset->samples[i*2]=float(.5*std::sin(2*std::numbers::pi*440*i/44100));asset->samples[i*2+1]=asset->samples[i*2]*.7f;}
@@ -68,6 +68,12 @@ int main(int argc,char** argv){
   auto bytes=encodeSampleState(34.,false,s,p);auto result=decodeSampleState(bytes);CHECK(result&&result->params[pFilterOn]==1.&&result->params[pReverbDecay]==8.&&result->manual->cents==12);
   auto v3=bytes;v3.erase(v3.begin()+sampleHeaderV3,v3.begin()+sampleStateHeader);putLE(v3,4,3,4);putLE(v3,8,v3.size(),4);putLE(v3,v3.size()-4,checksum(std::span<const std::uint8_t>(v3).first(v3.size()-4)),4);
   auto earlier=decodeSampleState(v3);CHECK(earlier&&earlier->asset->samples==asset->samples&&earlier->params[pMix]==70.&&earlier->params[pFilterOn]==0.&&earlier->params[pDelayOn]==0.);
+  auto v4=bytes;v4.erase(v4.begin()+sampleHeaderV4,v4.begin()+sampleStateHeader);putLE(v4,4,4,4);putLE(v4,8,v4.size(),4);putLE(v4,v4.size()-4,checksum(std::span<const std::uint8_t>(v4).first(v4.size()-4)),4);
+  auto v4state=decodeSampleState(v4);CHECK(v4state&&v4state->params[pReverbDecay]==8.&&v4state->params[pVoiceMode]==0.&&v4state->params[pRoute1Source]==0.);
+  auto v5=bytes;v5.erase(v5.begin()+sampleHeaderV5,v5.begin()+sampleStateHeader);putLE(v5,4,5,4);putLE(v5,8,v5.size(),4);putLE(v5,v5.size()-4,checksum(std::span<const std::uint8_t>(v5).first(v5.size()-4)),4);
+  auto v5state=decodeSampleState(v5);CHECK(v5state&&v5state->params[pCorrOn]==0.&&v5state->params[pFxOrder]==0.);
+  auto v6=bytes;v6.erase(v6.begin()+sampleHeaderV6,v6.begin()+sampleStateHeader);putLE(v6,4,6,4);putLE(v6,8,v6.size(),4);putLE(v6,v6.size()-4,checksum(std::span<const std::uint8_t>(v6).first(v6.size()-4)),4);
+  CHECK(decodeSampleState(v6)&&decodeSampleState(v6)->params[pPitchMode]==0.);
   if(argc>1){
     auto path=std::filesystem::path(argv[1])/"RARA-QA-owned.matter";
     CHECK(writeMatter(path,bytes));auto disk=readMatter(path);CHECK(disk&&disk->asset->samples==asset->samples&&disk->trimStart==100&&disk->trimEnd==20000&&disk->params[pDelayOn]==1.);

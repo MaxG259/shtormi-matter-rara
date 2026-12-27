@@ -7,7 +7,7 @@
 
 **RARA** is an experimental instrument for transforming a single sample into playable textures, rhythms and cinematic sound. The long-term idea is to put classic sampling and granular synthesis into one tactile, industrial interface. No cloud. No telemetry. No account.
 
-> **Status: MAT-008 functional MVP candidate.** WAV, AIFF and MP3 import, classic and granular playback, pitch analysis, a basic FX rack and portable .matter patches are implemented. The combined build passes automated checks; actual FL Studio sample playback, host-state acceptance, independent review and production design remain open. This is not a production release.
+> **Status: 1.0 review candidate, not an accepted release.** WAV/AIFF/MP3/FLAC, Classic, Pitch Independent (phase-aligned OLA), Granular, modulation, ten-module FX chain, portable state and original monochrome native editor are implemented. Host acceptance, listening, performance and independent review remain explicitly gated.
 
 ## Signal architecture
 
@@ -19,20 +19,20 @@ Sample asset ---> |                               +--> MIX --> FX --> OUT
   16 voices  /  immutable assets  /  bounded real-time processing
 ```
 
-The classic and granular paths now share a single immutable sample asset, 16 voices and a bounded pool of 256 grains. The Independent Pitch mode is planned, not implemented. The DSP core remains separate from the VST3 adapter and native editor.
+The classic and granular paths now share a single immutable sample asset, 16 voices and a bounded pool of 256 grains. Independent Pitch uses bounded phase-aligned OLA with the same sample and voice pool. It preserves one-shot duration in synthetic tests; quality on complex material must be judged by listening. The DSP core remains separate from the VST3 adapter and native editor.
 
 ## Build status
 
 | Gate | State |
 | --- | --- |
 | Windows x64 Release build | PASS |
-| Headless CTest | PASS (6/6; decoder, pitch, sampler, granular, FX and portable patch) |
+| Headless CTest | See current MAT-016 local evidence (10 suites plus standalone performance) |
 | pluginval strictness 5 | PASS (native editor, processing, state, automation; no loaded sample) |
 | FL Studio combined sample / FX / state acceptance | PENDING (MAT-002 basic tone accepted by owner) |
 | Independent review | PENDING |
-| Classic / granular / basic effects | IMPLEMENTED; real host acceptance pending |
+| Classic / independent / granular / modulation / advanced FX | IMPLEMENTED; real host acceptance pending |
 
-See [MAT-008 validation](docs/MAT-008-STATUS.md) for current evidence and limitations; [MAT-002 validation](docs/MAT-002-STATUS.md) records the foundation. The tests are not a substitute for real DAW acceptance or finished-product performance gates.
+See [MAT-016 review candidate](docs/MAT-016-STATUS.md) for current evidence and limitations; [MAT-008 validation](docs/MAT-008-STATUS.md) is the prior baseline; [MAT-002 validation](docs/MAT-002-STATUS.md) records the foundation. The tests are not a substitute for real DAW acceptance or finished-product performance gates.
 
 ## Build locally
 
@@ -58,7 +58,7 @@ The built VST3 bundle is under `$build/out/RARA.vst3`. Automatic installation is
 - **01 — FOUNDATION:** toolchain, native plugin shell and host contract.
 - **02 — ASSET:** portable host state, sample import, waveform and pitch analysis.
 - **03 — ENGINES:** classic and granular playback, envelopes and equal-power A/B.
-- **04 — PROCESSING:** filtering, tremolo, chorus, delay and reverb; advanced distortion, modulation and dynamics remain on the roadmap.
+- **04 — PROCESSING:** filtering, four basic effects, CORROSION, DECAY, RADIANCE, PRESSURE, EXPANSION and CEILING; fixed 24-sample algorithmic latency and nine reorderable modules.
 - **05 — INTERFACE:** original industrial controls, scalable native graphics and final verification.
 
 [Specification](docs/SHTORMI-MATTER-SPEC.md) · [Architecture decisions](docs/ADR.md) · [Roadmap](docs/SHTORMI-MATTER-ROADMAP.md) · [Task packets](docs/TASK-PACKETS.md)

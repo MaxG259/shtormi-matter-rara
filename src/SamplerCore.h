@@ -2,9 +2,11 @@
 #include "AssetService.h"
 #include "Params.h"
 #include "FxRack.h"
+#include "Modulation.h"
+#include "IndependentPitch.h"
 namespace rara {
 inline constexpr std::size_t maxGrains=256;
-enum class MidiKind { noteOn,noteOff,allOff,bend };
+enum class MidiKind { noteOn,noteOff,allOff,bend,modWheel };
 struct MidiEvent {int offset=0,channel=0,note=0,value=0;MidiKind kind=MidiKind::noteOn;};
 inline double ratioFor(double src,double host,int note,double root,double tuneCents,double bendSemis=0.) noexcept {
  return src/host*std::exp2((note-root+tuneCents/100.+bendSemis)/12.);
@@ -12,18 +14,21 @@ inline double ratioFor(double src,double host,int note,double root,double tuneCe
 class SamplerCore {
   enum class Stage {attack,decay,sustain,release};
   struct Voice {
-    bool active=false,classicDone=false;int channel=0,note=0;std::uint64_t age=0;
+    bool active=false,classicDone=false,independentDone=false;int channel=0,note=0;std::uint64_t age=0;
     Stage stage=Stage::attack;double amp=0.,velocity=0.,releaseDelta=0.;
-    double cursor=0.,scan=0.,spawnClock=0.,phase=0.,step=0.,targetStep=0.;
-    std::uint32_t random=1;TptFilter filter;
+    double cursor=0.,independentCursor=0.,pitchModeMix=0.,scan=0.,spawnClock=0.,phase=0.,step=0.,targetStep=0.;IndependentPitch pitch;
+    std::uint32_t random=1;TptFilter filter;ModEnvelope modulation;double mixMod=0.;
   };
   struct Grain {bool active=false;std::size_t voice=0;unsigned age=0,length=0,shape=0;double cursor=0.,step=0.,left=1.,right=1.,windowStep=0.;};
   std::array<Voice,maxVoices> voices_{};std::array<Grain,maxGrains> grains_{};
-  std::array<MidiEvent,maxEvents> events_{};std::array<double,16> bend_{};
+  std::array<MidiEvent,maxEvents> events_{};std::array<double,16> bend_{},wheel_{};
+  struct Held {std::uint64_t age=0;int velocity=0;};
+  std::array<std::array<Held,128>,16> held_{};
+  std::uint64_t heldAge_=0;int mode_=0;ModMatrix matrix_;
   std::array<std::array<float,1025>,3> windows_{};
   std::size_t count_=0,grainCursor_=0;bool overflow_=false;
   std::uint64_t age_=0,assetEpoch_=0,dropped_=0;
-  double rate_=48000.,gain_=.5,mix_=0.,pos_=0.;FilterControls filter_;FxRack fx_;
+  double rate_=48000.,gain_=.5,mix_=0.,pos_=0.,globalMixMod_=0.;FilterControls filter_;FxRack fx_;
   static double wrap(double x,double start,double end)noexcept{
     const double len=end-start;if(!(len>0.)||!std::isfinite(x))return start;
     if(x>=start&&x<end)return x;
@@ -47,33 +52,61 @@ class SamplerCore {
   }
   static double random01(std::uint32_t& s)noexcept{s^=s<<13;s^=s>>17;s^=s<<5;return double(s)/4294967295.;}
   void clearGrains(std::size_t voice) noexcept {for(auto& g:grains_)if(g.active&&g.voice==voice)g.active=false;}
-  void clear() noexcept {for(auto& v:voices_)v.active=false;for(auto& g:grains_)g.active=false;}
+  void clear() noexcept {for(auto& v:voices_)v.active=false;for(auto& g:grains_)g.active=false;for(auto& row:held_)row.fill({});heldAge_=0;}
   void deactive(std::size_t i)noexcept{voices_[i].active=false;clearGrains(i);}
   void updateStep(Voice& voice,const PlaybackView* asset,const Params& p)noexcept{
     const double bend=bend_[voice.channel]*2.; // provisional fixed +/-2 semitones, no custom RPN yet
     if(asset)voice.targetStep=ratioFor(asset->asset->rate,rate_,voice.note,asset->root,p[pTune],bend);
     else voice.targetStep=std::min(440.*std::exp2((voice.note-69+bend+p[pTune]/100.)/12.)/rate_,.49);
   }
+  void releaseVoice(std::size_t i,const PlaybackView* asset,const Params& p)noexcept{
+    auto& v=voices_[i];if(!v.active||v.stage==Stage::release)return;
+    if(!asset||p[pRelease]<=0.){deactive(i);return;}
+    v.modulation.release(p,rate_);v.releaseDelta=v.amp/std::max(1.,p[pRelease]*rate_/1000.);v.stage=Stage::release;
+  }
+  void startVoice(std::size_t slot,MidiEvent e,const PlaybackView* asset,const Params& p,bool legato=false,bool glide=false)noexcept{
+    auto& v=voices_[slot];const auto previous=v.step;
+    if(!legato){deactive(slot);v=Voice{};v.active=true;v.modulation.start(p);
+      if(asset){v.cursor=v.independentCursor=asset->trimStart;v.pitchModeMix=p[pPitchMode];v.scan=wrap(asset->trimStart+p[pPosition]*(asset->trimEnd-asset->trimStart-1)/100.,asset->trimStart,asset->trimEnd);}
+      else v.amp=1.;
+      if(asset&&p[pAttack]<=0.){v.amp=1.;v.stage=Stage::decay;}
+    }
+    v.channel=e.channel;v.note=e.note;v.velocity=e.value/127.;v.age=++age_;
+    if(!legato){v.random=0x9e3779b9u^(std::uint32_t(v.age)*0x85ebca6bu)^std::uint32_t(v.note);if(!v.random)v.random=1;}
+    updateStep(v,asset,p);v.step=glide?previous:v.targetStep;
+  }
+  void monoFallback(const PlaybackView* asset,const Params& p,bool panic)noexcept{
+    Held best{};int channel=0,note=0;
+    for(int c=0;c<16;++c)for(int n=0;n<128;++n)if(held_[c][n].age>best.age){best=held_[c][n];channel=c;note=n;}
+    if(!best.age){if(panic)deactive(0);else releaseVoice(0,asset,p);return;}
+    auto& v=voices_[0];if(v.active&&v.note==note&&v.channel==channel&&v.stage!=Stage::release)return;
+    const bool running=v.active&&v.stage!=Stage::release;
+    startVoice(0,{0,channel,note,best.velocity,MidiKind::noteOn},asset,p,running&&mode_==2,running&&p[pGlide]>0.);
+  }
   void handle(MidiEvent e,const PlaybackView* asset,const Params& p)noexcept{
     if(e.kind==MidiKind::bend){bend_[e.channel]=std::clamp((e.value-8192)/8192.,-1.,1.);for(auto& v:voices_)if(v.active&&v.channel==e.channel)updateStep(v,asset,p);return;}
-    if(e.kind==MidiKind::allOff){for(std::size_t i=0;i<voices_.size();++i)if(voices_[i].active&&voices_[i].channel==e.channel)deactive(i);return;}
-    if(e.kind==MidiKind::noteOff||e.value==0){
-      for(std::size_t i=0;i<voices_.size();++i){auto& v=voices_[i];if(v.active&&v.channel==e.channel&&v.note==e.note&&v.stage!=Stage::release){
-        if(!asset||p[pRelease]<=0.)deactive(i);else{v.releaseDelta=v.amp/std::max(1.,p[pRelease]*rate_/1000.);v.stage=Stage::release;}
-      }}return;
+    if(e.kind==MidiKind::modWheel){wheel_[e.channel]=e.value/127.;return;}
+    if(mode_!=0){
+      if(e.kind==MidiKind::allOff){held_[e.channel].fill({});if(voices_[0].active&&voices_[0].channel==e.channel)monoFallback(asset,p,true);return;}
+      if(e.kind==MidiKind::noteOff||e.value==0){held_[e.channel][e.note]={};auto& v=voices_[0];if(v.active&&v.channel==e.channel&&v.note==e.note)monoFallback(asset,p,false);return;}
+      const bool running=voices_[0].active&&voices_[0].stage!=Stage::release;
+      held_[e.channel][e.note]={++heldAge_,e.value};
+      startVoice(0,e,asset,p,running&&mode_==2,running&&p[pGlide]>0.);return;
     }
+    if(e.kind==MidiKind::allOff){for(std::size_t i=0;i<voices_.size();++i)if(voices_[i].active&&voices_[i].channel==e.channel)deactive(i);return;}
+    if(e.kind==MidiKind::noteOff||e.value==0){for(std::size_t i=0;i<voices_.size();++i)if(voices_[i].active&&voices_[i].channel==e.channel&&voices_[i].note==e.note)releaseVoice(i,asset,p);return;}
     std::size_t slot=voices_.size();
     for(std::size_t i=0;i<voices_.size();++i)if(voices_[i].active&&voices_[i].channel==e.channel&&voices_[i].note==e.note){slot=i;break;}
     if(slot==voices_.size())for(std::size_t i=0;i<voices_.size();++i)if(!voices_[i].active){slot=i;break;}
     if(slot==voices_.size()){
       slot=0;for(std::size_t i=1;i<voices_.size();++i){auto& a=voices_[i];auto& b=voices_[slot];if((a.stage==Stage::release&&b.stage!=Stage::release)||(a.stage==b.stage&&a.age<b.age)||(a.stage!=Stage::release&&b.stage!=Stage::release&&a.age<b.age))slot=i;}
     }
-    deactive(slot);auto& v=voices_[slot];v=Voice{};v.active=true;v.channel=e.channel;v.note=e.note;v.velocity=e.value/127.;v.age=++age_;
-    v.random=0x9e3779b9u^(std::uint32_t(v.age)*0x85ebca6bu)^std::uint32_t(v.note);if(!v.random)v.random=1;
-    if(asset){v.cursor=asset->trimStart;v.scan=wrap(asset->trimStart+p[pPosition]*(asset->trimEnd-asset->trimStart-1)/100.,asset->trimStart,asset->trimEnd);}
-    else v.amp=1.;
-    if(asset&&p[pAttack]<=0.){v.amp=1.;v.stage=Stage::decay;}
-    updateStep(v,asset,p);v.step=v.targetStep;
+    startVoice(slot,e,asset,p);
+  }
+  static FilterFrame modFilter(FilterFrame c,double amount)noexcept{
+    if(amount==0.||c.wet==0.)return c;
+    const double g=std::clamp(c.a2/c.a1*std::exp2(amount*4.),.0001,6.31375);
+    c.a1=1./(1.+g*(g+c.k));c.a2=g*c.a1;c.a3=g*c.a2;return c;
   }
   void envelope(std::size_t i,const Params& p)noexcept{
     auto& v=voices_[i];
@@ -84,7 +117,7 @@ class SamplerCore {
       case Stage::release:v.amp-=v.releaseDelta;if(v.amp<=1e-6)deactive(i);break;
     }
   }
-  void spawn(std::size_t i,const PlaybackView& asset,const Params& p)noexcept{
+  void spawn(std::size_t i,const PlaybackView& asset,const Params& p,const ModAmounts& m)noexcept{
     std::size_t slot=maxGrains;
     for(std::size_t n=0;n<maxGrains;++n){auto j=(grainCursor_+n)%maxGrains;if(!grains_[j].active){slot=j;break;}}
     if(slot==maxGrains){++dropped_;return;}
@@ -92,11 +125,11 @@ class SamplerCore {
     auto& v=voices_[i];auto& g=grains_[slot];
     double r1=random01(v.random)*2.-1.,r2=random01(v.random)*2.-1.,r3=random01(v.random)*2.-1.;
     auto length=asset.trimEnd-asset.trimStart;
-    auto offset=r1*(p[pSpray]/100.)*length*.5;
-    auto pitch=p[pGrainPitch]+r2*p[pRandom]; // random up to +/-100 cents
-    auto pan=r3*p[pSpread]/100.;
+    auto offset=(r1*m.apply(ModTarget::spray,p[pSpray],100.,0.,100.)/100.+m.get(ModTarget::position))*length*.5;
+    auto pitch=m.apply(ModTarget::grainPitch,p[pGrainPitch],1200.,-2400.,2400.)+r2*p[pRandom]; // random up to +/-100 cents
+    auto pan=r3*m.apply(ModTarget::spread,p[pSpread],100.,0.,100.)/100.;
     const double direction=p[pReverse]>=.5?-1.:1.;
-    const auto frames=std::max(2u,unsigned(std::round(p[pSize]*rate_/1000.)));
+    const auto frames=std::max(2u,unsigned(std::round(m.apply(ModTarget::size,p[pSize],120.,10.,250.)*rate_/1000.)));
     g={true,i,0,frames,unsigned(std::clamp(p[pShape],0.,2.)),
       wrap(v.scan+offset,asset.trimStart,asset.trimEnd),direction*v.step*std::exp2(pitch/1200.),std::sqrt(1.-pan),std::sqrt(1.+pan),1024./(frames-1)};
   }
@@ -105,7 +138,7 @@ public:
     for(std::size_t i=0;i<windows_[0].size();++i){double x=double(i)/1024.;windows_[0][i]=float(.5-.5*std::cos(2*std::numbers::pi*x));windows_[1][i]=float(1.-std::abs(2*x-1));windows_[2][i]=float(std::sin(std::numbers::pi*x));}
   }
   void reset(double rate,const Params& input=defaults(),double bpm=120.)noexcept{
-    rate_=std::isfinite(rate)&&rate>=8000.&&rate<=384000.?rate:48000.;auto p=sanitize(input);clear();bend_.fill(0.);count_=0;overflow_=false;age_=0;assetEpoch_=0;dropped_=0;grainCursor_=0;gain_=p[pGain]/100.;mix_=p[pMix]/100.;pos_=p[pPosition];filter_.reset(rate_,p);fx_.reset(rate_,p,bpm);
+    rate_=std::isfinite(rate)&&rate>=8000.&&rate<=384000.?rate:48000.;auto p=sanitize(input);clear();bend_.fill(0.);wheel_.fill(0.);matrix_.reset();mode_=int(p[pVoiceMode]);count_=0;overflow_=false;age_=0;assetEpoch_=0;dropped_=0;grainCursor_=0;gain_=p[pGain]/100.;mix_=p[pMix]/100.;pos_=p[pPosition];globalMixMod_=0.;filter_.reset(rate_,p);fx_.reset(rate_,p,bpm);
   }
   // Host state recall may precede the first MIDI event in the same process block.
   // Reset old voices and smoothing but preserve the already queued new events.
@@ -113,18 +146,25 @@ public:
   std::size_t active()const noexcept{std::size_t n=0;for(auto& v:voices_)n+=v.active;return n;}
   std::size_t grainsActive()const noexcept{std::size_t n=0;for(auto& g:grains_)n+=g.active;return n;}
   std::uint64_t dropped()const noexcept{return dropped_;}
+  double limiterGain()const noexcept{return fx_.limiterGain();}
+  std::array<double,3> pressureGains()const noexcept{return fx_.pressureGains();}
   // Diagnostic snapshots for headless tests only (do not read concurrently from UI).
   double scan(std::size_t voice)const noexcept{return voice<maxVoices?voices_[voice].scan:0.;}
+  int voiceNote(std::size_t i)const noexcept{return i<maxVoices&&voices_[i].active?voices_[i].note:-1;}
+  double voiceStep(std::size_t i)const noexcept{return i<maxVoices&&voices_[i].active?voices_[i].step:0.;}
   void queue(MidiEvent e)noexcept{
     if(e.offset<0||e.channel<0||e.channel>15||e.note<0||e.note>127||e.value<0||e.value>(e.kind==MidiKind::bend?16383:127)||count_==events_.size()){overflow_=true;return;}
     if(overflow_)return;auto n=count_++;while(n&&events_[n-1].offset>e.offset){events_[n]=events_[n-1];--n;}events_[n]=e;
   }
   template<class Sample>void render(Sample* const* outputs,int channels,int frames,const PlaybackView* asset,const Params& input,bool coherent=true,double bpm=120.)noexcept{
     if(frames<=0)return;auto p=sanitize(input);
-    if(!coherent){clear();count_=0;overflow_=false;for(int ch=0;ch<channels;++ch)if(outputs&&outputs[ch])std::fill_n(outputs[ch],frames,Sample(0));return;}
-    const auto epoch=asset?asset->epoch:0;if(epoch!=assetEpoch_){clear();assetEpoch_=epoch;}
+    if(!coherent){clear();fx_.reset(rate_,p,bpm);count_=0;overflow_=false;for(int ch=0;ch<channels;++ch)if(outputs&&outputs[ch])std::fill_n(outputs[ch],frames,Sample(0));return;}
+    const auto epoch=asset?asset->epoch:0;if(epoch!=assetEpoch_){clear();fx_.reset(rate_,p,bpm);assetEpoch_=epoch;}
     if(overflow_||(count_&&events_[count_-1].offset>=frames)){clear();count_=0;overflow_=false;}
-    const auto smooth=1.-std::exp(-1./(rate_*.005));filter_.begin(p);fx_.begin(p,bpm);
+    if(mode_!=int(p[pVoiceMode])){clear();mode_=int(p[pVoiceMode]);}
+    const auto smooth=1.-std::exp(-1./(rate_*.005));
+    const auto pitchSlew=mode_&&p[pGlide]>0.?1.-std::exp(-3./(rate_*p[pGlide]/1000.)):smooth;
+    filter_.begin(p);fx_.begin(p,bpm);matrix_.begin(p,rate_);const bool hasMod=matrix_.active(),voiceMod=matrix_.perVoice();
     const auto start=asset?asset->trimStart:0u,end=asset?asset->trimEnd:0u,len=end-start;
     const bool loop=p[pLoop]>=.5;const auto fade=asset&&loop?std::min(double(len)*.5,p[pCrossfade]*asset->asset->rate/1000.):0.;
     const double positionDelta=(p[pPosition]-pos_)*(len?len-1:0)/100.;pos_=p[pPosition];
@@ -135,22 +175,60 @@ public:
     for(int f=0;f<frames;++f){
       while(next<count_&&events_[next].offset==f)handle(events_[next++],asset,p);
       gain_+=(p[pGain]/100.-gain_)*smooth;mix_+=(p[pMix]/100.-mix_)*smooth;
-      double l=0.,r=0.;const auto filter=filter_.next();
+      double l=0.,r=0.;const auto filter=filter_.next();matrix_.next();
+      const auto shared=hasMod&&!voiceMod?matrix_.evaluate(0.,0.,0.):ModAmounts{};
+      const auto commonPitch=hasMod&&!voiceMod?std::exp2(shared.get(ModTarget::tune)):1.;
+      const auto commonFilter=modFilter(filter,shared.get(ModTarget::cutoff));
+      globalMixMod_+=(shared.get(ModTarget::mix)-globalMixMod_)*smooth;
+      const auto commonDensity=hasMod&&!voiceMod?shared.apply(ModTarget::density,p[pDensity],40.,1.,80.):p[pDensity];
+      const auto commonSize=hasMod&&!voiceMod?shared.apply(ModTarget::size,p[pSize],120.,10.,250.):p[pSize];
+      const auto commonNorm=hasMod&&!voiceMod?1./std::sqrt(std::max(1.,commonDensity*commonSize/1000.)):norm;
+      const auto commonMix=std::clamp(mix_+globalMixMod_,0.,1.);
+      const double commonA=std::cos(commonMix*std::numbers::pi*.5),commonB=std::sin(commonMix*std::numbers::pi*.5)*commonNorm;
       if(!asset){
-        for(auto& v:voices_)if(v.active){v.step+=(v.targetStep-v.step)*smooth;auto val=std::sin(v.phase*2.*std::numbers::pi)*v.velocity;v.phase+=v.step;if(v.phase>=1.)v.phase-=1.;auto filtered=v.filter.process({val,val},filter);l+=filtered.l;r+=filtered.r;}
+        for(auto& v:voices_)if(v.active){
+          const double env=v.modulation.next(p,rate_);const auto m=hasMod&&voiceMod?matrix_.evaluate(env,v.velocity,wheel_[v.channel]):shared;
+          double target=std::min(.49,v.targetStep*(voiceMod?std::exp2(m.get(ModTarget::tune)):commonPitch));
+          v.step+=(target-v.step)*pitchSlew;auto val=std::sin(v.phase*2.*std::numbers::pi)*v.velocity*(1.+m.get(ModTarget::level));
+          v.phase+=v.step;if(v.phase>=1.)v.phase-=1.;auto filtered=v.filter.process({val,val},modFilter(filter,m.get(ModTarget::cutoff)));l+=filtered.l;r+=filtered.r;
+        }
         l*=.5/maxVoices;r*=.5/maxVoices;
       }else{
-        std::array<double,maxVoices> cl{},cr{},gl{},gr{};
+        std::array<double,maxVoices> cl{},cr{},gl{},gr{};std::array<ModAmounts,maxVoices> mods{};
         for(std::size_t i=0;i<voices_.size();++i){auto& v=voices_[i];if(!v.active)continue;envelope(i,p);if(!v.active)continue;
-          v.step+=(v.targetStep-v.step)*smooth;
+          auto& m=mods[i];const auto env=v.modulation.next(p,rate_);
+          if(hasMod)m=voiceMod?matrix_.evaluate(env,v.velocity,wheel_[v.channel]):shared;
+          const auto target=v.targetStep*(voiceMod?std::exp2(m.get(ModTarget::tune)):commonPitch);
+          v.step+=(target-v.step)*pitchSlew;if(voiceMod)v.mixMod+=(m.get(ModTarget::mix)-v.mixMod)*smooth;else v.mixMod=globalMixMod_;
+          v.pitchModeMix+=(p[pPitchMode]-v.pitchModeMix)*smooth;
+          if(p[pPitchMode]==0.&&v.pitchModeMix<1e-6)v.pitchModeMix=0.;
+          if(p[pPitchMode]==1.&&v.pitchModeMix>1.-1e-6)v.pitchModeMix=1.;
           if(!v.classicDone){
-            cl[i]=classic(*asset,v.cursor,0,fade,loop);cr[i]=classic(*asset,v.cursor,1,fade,loop);
+            if(v.pitchModeMix<1.){cl[i]=classic(*asset,v.cursor,0,fade,loop);cr[i]=classic(*asset,v.cursor,1,fade,loop);}
             v.cursor+=v.step;
             if(v.cursor>=end){if(loop){auto offset=fade;v.cursor=wrap(v.cursor,end,end+len-offset)-end+start+offset;}else v.classicDone=true;}
           }
+          if(!v.independentDone){
+            const auto baseStep=asset->asset->rate/rate_;
+            if(v.pitchModeMix>0.){
+              const auto hz=asset->detectedHz>0.?asset->detectedHz:440.*std::exp2((asset->root-69.)/12.);
+              const auto period=asset->asset->rate/std::max(20.,hz);
+              auto read=[&](double cursor)->Stereo{
+                if(loop)cursor=wrap(cursor,start,end);else if(cursor<start||cursor>=end)return {};
+                return {classic(*asset,cursor,0,fade,loop),classic(*asset,cursor,1,fade,loop)};
+              };
+              auto y=v.pitch.process(v.independentCursor,baseStep,v.step,period,rate_,read);
+              cl[i]+=(y.l-cl[i])*v.pitchModeMix;cr[i]+=(y.r-cr[i])*v.pitchModeMix;
+            }else v.pitch.reset();
+            v.independentCursor+=baseStep;
+            if(v.independentCursor>=end){if(loop){auto offset=fade;v.independentCursor=wrap(v.independentCursor,end,end+len-offset)-end+start+offset;}else v.independentDone=true;}
+          }else if(v.pitchModeMix>0.){cl[i]*=1.-v.pitchModeMix;cr[i]*=1.-v.pitchModeMix;}
           // Both engines advance at the endpoints. Suppress *new* inaudible grains
           // only at a settled A-only mix; clock/scan still advance, so no accumulated burst.
-          if(v.stage!=Stage::release&&v.spawnClock<=0.){if(mix_>1e-5||p[pMix]>0.)spawn(i,*asset,p);v.spawnClock+=densityInterval;}
+          if(v.stage!=Stage::release&&v.spawnClock<=0.){
+            if(mix_>1e-5||p[pMix]>0.||m.get(ModTarget::mix)>0.)spawn(i,*asset,p,m);
+            v.spawnClock+=hasMod?(voiceMod?rate_/m.apply(ModTarget::density,p[pDensity],40.,1.,80.):rate_/commonDensity):densityInterval;
+          }
           v.spawnClock-=1.;
           if(p[pFreeze]<.5)v.scan=wrap(v.scan+scanStep,start,end);
         }
@@ -166,8 +244,17 @@ public:
           gl[g.voice]+=left*w*g.left;gr[g.voice]+=right*w*g.right;
           g.cursor=wrap(g.cursor+g.step,start,end);if(++g.age>=g.length)g.active=false;
         }
-        double wa=std::cos(mix_*std::numbers::pi*.5),wb=std::sin(mix_*std::numbers::pi*.5)*norm;
-        for(std::size_t i=0;i<voices_.size();++i)if(voices_[i].active){double a=voices_[i].amp*voices_[i].velocity;auto filtered=voices_[i].filter.process({cl[i]*wa+gl[i]*wb,cr[i]*wa+gr[i]*wb},filter);l+=filtered.l*a;r+=filtered.r*a;}
+        double wa=voiceMod?std::cos(mix_*std::numbers::pi*.5):commonA,wb=voiceMod?std::sin(mix_*std::numbers::pi*.5)*norm:commonB;
+        for(std::size_t i=0;i<voices_.size();++i)if(voices_[i].active){
+          auto& v=voices_[i];const auto& m=mods[i];
+          double a=v.amp*v.velocity*(1.+m.get(ModTarget::level)),aMix=voiceMod?wa:commonA,bMix=voiceMod?wb:commonB;
+          if(voiceMod){
+            const auto vm=std::clamp(mix_+v.mixMod,0.,1.);
+            const auto vn=1./std::sqrt(std::max(1.,m.apply(ModTarget::density,p[pDensity],40.,1.,80.)*m.apply(ModTarget::size,p[pSize],120.,10.,250.)/1000.));
+            aMix=std::cos(vm*std::numbers::pi*.5);bMix=std::sin(vm*std::numbers::pi*.5)*vn;
+          }
+          auto filtered=v.filter.process({cl[i]*aMix+gl[i]*bMix,cr[i]*aMix+gr[i]*bMix},voiceMod?modFilter(filter,m.get(ModTarget::cutoff)):commonFilter);l+=filtered.l*a;r+=filtered.r*a;
+        }
         l*=.25;r*=.25;
       }
       auto processed=fx_.process({l,r});l=std::clamp(processed.l*gain_,-1.,1.);r=std::clamp(processed.r*gain_,-1.,1.);

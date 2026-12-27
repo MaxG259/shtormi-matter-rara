@@ -1,0 +1,51 @@
+#include "AdvancedFx.h"
+#include <iostream>
+#include <atomic>
+#include <cstdlib>
+#include <new>
+std::atomic<unsigned long long> allocs{},frees{};
+void* operator new(std::size_t n){if(auto p=std::malloc(n?n:1)){++allocs;return p;}throw std::bad_alloc();}
+void operator delete(void* p)noexcept{if(p){++frees;std::free(p);}}
+void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}
+using namespace rara;
+#define CHECK(x) do{if(!(x)){std::cerr<<"FAIL line "<<__LINE__<<": "<<#x<<"\n";return 1;}}while(false)
+double amplitude(double re,double im,int n){return 2.*std::hypot(re,im)/n;}
+double alias(int mode,double drive){
+  auto p=defaults();p[pCorrOn]=1;p[pCorrMidDrive]=drive;p[pCorrComp]=0;p[pCorrOS]=mode;Corrosion c;c.reset(48000,p);
+  double energy=0.,fundRe=0.,fundIm=0.;constexpr int n=4800;
+  for(int i=0;i<2*n;++i){
+    double t=i/48000.;auto x=.6*std::sin(2*std::numbers::pi*9000*t);auto y=c.process({x,x},p);
+    if(i>=n){energy+=y.l*y.l;fundRe+=y.l*std::cos(2*std::numbers::pi*9000*t);fundIm+=y.l*std::sin(2*std::numbers::pi*9000*t);}
+  }const double fundamental=amplitude(fundRe,fundIm,n);return std::sqrt(std::max(0.,2.*energy/n-fundamental*fundamental))/fundamental;
+}
+int main(){
+  auto p=defaults();Corrosion c;c.reset(48000,p);auto a=allocs.load(),d=frees.load();
+  for(int n=0;n<100;++n){Stereo x{n==0?.25:0.,n==0?-.5:0.};auto y=c.process(x,p);CHECK(y.l==(n==corrosionLatency?.25:0.)&&y.r==(n==corrosionLatency?-.5:0.));}
+  CHECK(allocs.load()==a&&frees.load()==d);
+  p[pCorrOn]=1;p[pCorrMidDrive]=24;p[pCorrSideDrive]=0;p[pCorrComp]=0;
+  c.reset(48000,p);double monoPeak=0.,sidePeak=0.;
+  for(int i=0;i<4800;++i){auto s=.2*std::sin(2*std::numbers::pi*440*i/48000.);auto y=c.process({s,s},p);monoPeak=std::max(monoPeak,std::abs(y.l));CHECK(y.l==y.r);}
+  c.reset(48000,p);for(int i=0;i<4800;++i){auto s=.2*std::sin(2*std::numbers::pi*440*i/48000.);auto y=c.process({s,-s},p);sidePeak=std::max(sidePeak,std::abs(y.l));CHECK(std::abs(y.l+y.r)<1e-10);}
+  CHECK(monoPeak>.65&&std::abs(sidePeak-.2)<1e-6);
+  for(double drive:{24.,36.}){auto off=alias(0,drive),x2=alias(1,drive),x4=alias(2,drive);std::cout<<"9k nonfundamental RMS ratio drive="<<drive<<" off="<<off<<" 2x="<<x2<<" 4x="<<x4<<"\n";CHECK(x2<off&&x4<off);}
+  Decimator crush; p=defaults();p[pCrushOn]=1;p[pCrushBits]=5;p[pCrushRate]=7;p[pCrushDither]=100;p[pCrushJitter]=100;
+  crush.reset(48000,p);Decimator duplicate;duplicate.reset(48000,p);bool changed=false;
+  for(int n=0;n<5000;++n){Stereo x{.4*std::sin(.1*n),.1*std::cos(.1*n)};auto y=crush.process(x),z=duplicate.process(x);CHECK(y.l==z.l&&y.r==z.r&&std::isfinite(y.l));changed|=std::abs(y.l-x.l)>.01;}CHECK(changed);
+  crush.reset(48000,p);for(int n=0;n<1000;++n){auto y=crush.process({});CHECK(y.l==0.&&y.r==0.);}
+  Radiance rad;p=defaults();p[pRadianceOn]=1;p[pRadianceDrive]=0;p[pRadianceMix]=100;rad.reset(48000,p);
+  for(int n=0;n<1000;++n){Stereo x{.3*std::sin(.1*n),.2*std::cos(.1*n)};auto y=rad.process(x);CHECK(y.l==x.l&&y.r==x.r);}
+  p[pRadianceDrive]=24;rad.reset(48000,p);rad.process({});auto excited=rad.process({.2,.2});CHECK(excited.l>.2);
+  Pressure press;p=defaults();p[pPressureOn]=1;p[pPressureRatio]=1;press.reset(48000,p);
+  for(int n=0;n<10000;++n){Stereo x{.35*std::sin(.1*n),.2*std::cos(.1*n)};auto y=press.process(x);CHECK(std::abs(y.l-x.l)<1e-12&&std::abs(y.r-x.r)<1e-12);}
+  p[pPressureRatio]=20;p[pPressureLowThreshold]=-30;p[pPressureMidThreshold]=-30;p[pPressureHighThreshold]=-30;press.reset(48000,p);
+  double gain=0.;for(int i=0;i<48000;++i){auto y=press.process({.8,.8});if(i>45000)gain=std::max(gain,y.l);}CHECK(gain<.2);
+  Expansion exp;p=defaults();p[pExpansionOn]=1;p[pExpansionWidth]=0;exp.reset(48000,p);
+  for(int i=0;i<1000;++i){auto y=exp.process({.3*std::sin(i*.1),.2*std::cos(i*.1)});CHECK(y.l==y.r);}
+  p[pExpansionWidth]=150;p[pExpansionMonoAmount]=100;exp.reset(48000,p);
+  double low=0.,high=0.;for(int i=0;i<48000;++i){auto x=std::sin(2*std::numbers::pi*20*i/48000.);auto y=exp.process({x,-x});if(i>24000)low+=y.l*y.l;}
+  exp.reset(48000,p);for(int i=0;i<48000;++i){auto x=std::sin(2*std::numbers::pi*5000*i/48000.);auto y=exp.process({x,-x});if(i>24000)high+=y.l*y.l;}CHECK(high>low*20);
+  Ceiling ceiling;p=defaults();p[pCeilingOn]=1;p[pCeilingThreshold]=-6;ceiling.reset(48000,p);
+  for(int n=0;n<48000;++n){auto y=ceiling.process({2.*std::sin(n*.03),.2});CHECK(std::max(std::abs(y.l),std::abs(y.r))<=dbGain(-6)+1e-10);}
+  p[pCeilingOn]=0;ceiling.begin(48000,p);for(int n=0;n<10000;++n)ceiling.process({});CHECK(ceiling.process({.8,.2}).l==.8);
+  std::cout<<"PASS Corrosion latency/M-S/alias, Decay deterministic dither and silence, Radiance, Pressure reconstruction/compression, Expansion mono bass, Ceiling peaks\n";
+}
