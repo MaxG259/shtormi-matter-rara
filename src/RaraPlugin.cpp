@@ -109,10 +109,10 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
     const char* boldFont=g->LoadFont("RaraBold","Arial",ETextStyle::Bold)?"RaraBold":"RaraUI";
     const auto txt=IText(12.f,ink,"RaraUI"),white=IText(12.f,paper,"RaraUI");
     const auto section=IText(16.f,ink,boldFont).WithAlign(EAlign::Near),sectionWhite=IText(16.f,paper,boldFont).WithAlign(EAlign::Near);
-    auto styleFor=[&](bool dark){return DEFAULT_STYLE.WithLabelText(dark?white:txt).WithValueText(dark?white:txt).WithDrawShadows(false).WithRoundness(0.06f)
-      .WithColor(kBG,IColor(0,0,0,0)).WithColor(kFG,dark?IColor(255,45,45,46):IColor(255,219,219,217))
-      .WithColor(kPR,dark?IColor(255,80,80,81):IColor(255,179,179,177)).WithColor(kFR,dark?silver:IColor(255,55,55,55))
-      .WithColor(kHL,IColor(64,120,120,120)).WithColor(kX1,dark?silver:IColor(255,82,82,82));};
+    auto styleFor=[&](bool dark){return DEFAULT_STYLE.WithLabelText(dark?white:txt).WithValueText(dark?white:txt).WithDrawShadows(false).WithRoundness(0.14f)
+      .WithColor(kBG,IColor(0,0,0,0)).WithColor(kFG,dark?IColor(255,32,36,31):IColor(255,224,227,220))
+      .WithColor(kPR,dark?IColor(255,55,79,41):IColor(255,211,231,191)).WithColor(kFR,dark?phosphorDim:IColor(255,60,101,44))
+      .WithColor(kHL,phosphorWash).WithColor(kX1,dark?phosphor:IColor(255,66,112,47));};
     const auto lightStyle=styleFor(false),darkStyle=styleFor(true);
     IBitmap heroBitmap;
 #ifdef RARA_PRIVATE_HERO
@@ -124,17 +124,17 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
       auto heroTitle=IText(58.f,paper,boldFont).WithAlign(EAlign::Near);
       g->AttachControl(new ITextControl(IRECT(290,54,1148,142),"MATTER RARA",heroTitle));
     }
-    g->AttachControl(new ITextControl(IRECT(20,15,50,42),"BY",IText(11.f,paper,boldFont)));
+    g->AttachControl(new ITextControl(IRECT(20,17,43,38),"BY",IText(10.f,paper,boldFont)));
     auto mark=g->LoadBitmap("shtormi-logo.png");
-    if(mark.IsValid())g->AttachControl(new Logo(IRECT(54,16,226,41),mark));
-    else g->AttachControl(new ITextControl(IRECT(54,14,226,42),"SHTORMI",IText(16.f,paper,boldFont).WithAlign(EAlign::Near)));
+    if(mark.IsValid())g->AttachControl(new Logo(IRECT(50,10,151,27),mark));
+    else g->AttachControl(new ITextControl(IRECT(50,17,151,36),"SHTORMI",IText(13.f,paper,boldFont).WithAlign(EAlign::Near)));
     if(!hasHero)g->AttachControl(new ITextControl(IRECT(1070,123,1188,152),"VOL 1",IText(22.f,paper,boldFont)));
     g->AttachControl(new Meter(IRECT(940,8,1180,54),peakL_,peakR_,limiterReduction_,pressureReduction_,white),meterTag);
     constexpr std::array<const char*,5> groups{"main","fx-a","fx-b","mod","order"};
     auto switchPage=[groups](IControl* c,int selected){auto* ui=c->GetUI();for(int n=0;n<int(groups.size());++n)ui->ForControlInGroup(groups[n],[n,selected](IControl* control){control->Hide(n!=selected);});ui->SetKeyboardFocus(c);ui->SetAllControlsDirty();};
     const char* tabs[]{"MAIN","FX A","FX B","MOD","CHAIN"};
-    for(int n=0;n<5;++n){float x=20.f+n*118.f;g->AttachControl(new IVButtonControl(IRECT(x,176,x+110,210),[switchPage,n](IControl* c){switchPage(c,n);},tabs[n],darkStyle));}
-    auto btnTop=[&](float x,float w,const char* name,IActionFunction cb){g->AttachControl(new IVButtonControl(IRECT(x,176,x+w,210),cb,name,darkStyle));};
+    for(int n=0;n<5;++n){float x=20.f+n*118.f;g->AttachControl(new OpticButton(IRECT(x,176,x+110,210),[switchPage,n](IControl* c){switchPage(c,n);},tabs[n],darkStyle,true));}
+    auto btnTop=[&](float x,float w,const char* name,IActionFunction cb){g->AttachControl(new OpticButton(IRECT(x,176,x+w,210),cb,name,darkStyle,true));};
     btnTop(628,88,"Open",[this](IControl* c){WDL_String file,path;c->GetUI()->PromptForFile(file,path,EFileAction::Open,"matter");if(file.GetLength())openPatch(std::filesystem::u8path(file.Get()));});
     btnTop(724,88,"Save",[this](IControl* c){WDL_String file,path;c->GetUI()->PromptForFile(file,path,EFileAction::Save,"matter");if(file.GetLength())savePatch(std::filesystem::u8path(file.Get()));});
     btnTop(820,82,"Undo",[this](IControl*){undoRedo(false);});btnTop(910,82,"Redo",[this](IControl*){undoRedo(true);});btnTop(1000,180,"Randomize texture",[this](IControl*){randomize();});
@@ -149,8 +149,8 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
         .WithLabelText(IText(11.f,dark?paper:ink,boldFont));
       attach(new MetalKnob(r,id,name,style),page);
     };
-    auto toggle=[&](int page,IRECT r,int id,const char* name,bool dark=false){attach(new IVToggleControl(r,id,name,dark?darkStyle:lightStyle),page);};
-    auto button=[&](int page,IRECT r,const char* name,IActionFunction cb,bool dark=false){attach(new IVButtonControl(r,cb,name,dark?darkStyle:lightStyle),page);};
+    auto toggle=[&](int page,IRECT r,int id,const char* name,bool dark=false){attach(new OpticToggle(r,id,name,dark?darkStyle:lightStyle,dark),page);};
+    auto button=[&](int page,IRECT r,const char* name,IActionFunction cb,bool dark=false){attach(new OpticButton(r,cb,name,dark?darkStyle:lightStyle,dark),page);};
     panel(0,IRECT(0,218,460,765),false);panel(0,IRECT(460,218,830,765),true);panel(0,IRECT(830,218,1200,765),false);
     label(0,IRECT(20,224,175,252),"/ SAMPLE");
     button(0,IRECT(182,224,315,252),"Load sample",[this](IControl* c){WDL_String file,path;c->GetUI()->PromptForFile(file,path,EFileAction::Open,"wav aif aiff aifc mp3 flac");if(file.GetLength())try{assets_.submit(std::filesystem::u8path(file.Get()));}catch(...){patchStatus("Could not start import");}});

@@ -71,18 +71,23 @@ public:
   void next()noexcept{
     // Keep phase moving even with matrix disabled; don't calculate waveforms unless routed.
     if(globalCount_){lfo1_=wave(phase1_,shape1_);lfo2_=wave(phase2_,shape2_);
-      shared_=apply({},0,globalCount_,0.,0.,0.);
+      shared_={};apply(shared_,0,globalCount_,0.,0.,0.);
     }
     advance(phase1_,step1_);advance(phase2_,step2_);
   }
   ModAmounts evaluate(double env,double velocity,double wheel)const noexcept{
-    return apply(shared_,globalCount_,count_,env,velocity,wheel);
+    ModAmounts out;
+    evaluateInto(out,env,velocity,wheel);
+    return out;
+  }
+  void evaluateInto(ModAmounts& out,double env,double velocity,double wheel)const noexcept{
+    out=shared_;
+    apply(out,globalCount_,count_,env,velocity,wheel);
   }
 private:
-  ModAmounts apply(ModAmounts out,std::size_t first,std::size_t end,double env,double velocity,double wheel)const noexcept{
+  void apply(ModAmounts& out,std::size_t first,std::size_t end,double env,double velocity,double wheel)const noexcept{
     const std::array<double,int(ModSource::count)> sources{0.,env,lfo1_,lfo2_,velocity,wheel,macros_[0],macros_[1],macros_[2],macros_[3]};
     for(std::size_t n=first;n<end;++n)out.values[std::size_t(routes_[n].target)]+=sources[std::size_t(routes_[n].source)]*routes_[n].depth;
-    return out;
   }
 };
 } // namespace rara

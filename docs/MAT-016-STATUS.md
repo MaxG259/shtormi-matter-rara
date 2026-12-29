@@ -1,6 +1,22 @@
 # MAT-016 — private 1.0 review candidate
 
-## 2026-12-29 regression candidate
+## Optics and DSP follow-up from 4928b9f
+
+Release x64, CTest 10/10, pluginval 5/10, 100 native load cycles and maximum embedded state restore passed. The native editor uses graduated sights, reticle buttons and a smaller translucent owner mark. Actual FL Studio, physical DPI and listening remain open.
+
+The oversampler now exploits zero insertion and decimation, retaining the complete 33-tap impulse response and all nonlinear calls in order. A scalar convolution test checks both phases, wrap and reset. Fixed storage for modulation and grains reduces hot-path copying. Stereo double outputs matched byte-for-byte against the previous source over 2,500 blocks per workload in a separate MSVC /O2 comparison. No changes to the voice limit, grain cap, sample rate, workload or pass criteria.
+
+| 225,000 blocks each, 48 kHz / 128 | p99 µs | p99.9 µs | max µs | misses | status |
+| --- | ---: | ---: | ---: | ---: | --- |
+| MVP | 342.2 | 547.4 | 3608.1 | 1 | FAIL |
+| Full | 461.5 | 713.4 | 1862.9 | 0 | PASS |
+| Mixed | 568.7 | 859.2 | 1160.0 | 0 | PASS |
+
+All counted allocations and frees were zero. Processor IDs around MVP block 46547 changed from 4 to 5. The interval included 2.17 million thread cycles versus 0.86 million median. A diagnostic run restricted to CPU 6 still missed one deadline (2880 µs, 1.36 million cycles). One unrestricted AboveNormal run passed (762.8 µs max). These observations support scheduling interference but cannot identify a specific driver or prove that priority alone fixes it. Both experiments affected only the child benchmark. The normal-priority gate remains failed. The plugin leaves DAW scheduling to the host. A time-correlated scheduling and DPC trace is needed to attribute rare stalls.
+
+## Prior evidence
+
+### 2026-12-29 regression candidate
 
 Based on 16ce66a. Independent source review and correction covered the sampler, modulation routing, input validation, native editor and tests. Release x64, CTest 10/10, pluginval strictness 5 and 10, and 100 native load/unload cycles passed. The private candidate uses the owner-supplied artwork. Public source builds retain a procedural header by default. The private artwork and binary are excluded from Git.
 

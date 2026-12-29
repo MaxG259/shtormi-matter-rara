@@ -27,7 +27,7 @@ public:
 // 33-tap symmetric halfband FIR, zero-inserted interpolation and filtered decimation.
 // The cascade delay is 16 base-rate samples at 2x and 24 at 4x.
 class Halfband33 {
-  std::array<double,33> taps_{};std::array<Stereo,33> history_{};unsigned pos_=0;
+  std::array<double,33> taps_{};std::array<Stereo,66> history_{};unsigned pos_=0;
 public:
   Halfband33()noexcept{
     double sum=0.;
@@ -36,10 +36,32 @@ public:
     for(auto& c:taps_)c/=sum;
   }
   void reset()noexcept{history_.fill({});pos_=0;}
-  Stereo process(Stereo in)noexcept{
-    history_[pos_]=in;Stereo out=scale(history_[(pos_+33-16)%33],taps_[16]);
-    for(unsigned k=1;k<16;k+=2)out=add(out,scale(add(history_[(pos_+33-k)%33],history_[(pos_+33-(32-k))%33]),taps_[k]));
-    pos_=(pos_+1)%33;return out;
+  // Interpolation inserts a zero after every input. Only the centre tap
+  // contributes to the even phase. The odd phase uses the full odd taps.
+  std::array<Stereo,2> interpolate(Stereo x)noexcept{
+    push(scale(x,2.));
+    const auto even=scale(history_[pos_+16],taps_[16]);
+    push({});
+    return {even,output()};
+  }
+  // The second output is discarded by decimation, but its input must remain.
+  Stereo decimate(Stereo a,Stereo b)noexcept{
+    push(a);
+    const auto y=output();
+    push(b);
+    return y;
+  }
+private:
+  void push(Stereo x)noexcept{
+    // Mirror the small delay line so all tap pairs use contiguous indexing.
+    pos_=pos_?pos_-1:32;
+    history_[pos_]=history_[pos_+33]=x;
+  }
+  Stereo output()const noexcept{
+    const auto* h=history_.data()+pos_;
+    Stereo out=scale(h[16],taps_[16]);
+    for(unsigned k=1;k<16;k+=2)out=add(out,scale(add(h[k],h[32-k]),taps_[k]));
+    return out;
   }
 };
 class Corrosion {
@@ -65,14 +87,20 @@ class Corrosion {
     return {clean(m+s),clean(m-s)};
   }
   Stereo oversample2(Stereo x)noexcept{
-    auto a=u2_.process(scale(x,2.)),b=u2_.process({});
-    auto y=d2_.process(nonlinear(a));d2_.process(nonlinear(b));return y;
+    auto [a,b]=u2_.interpolate(x);
+    const auto first=nonlinear(a);
+    return d2_.decimate(first,nonlinear(b));
   }
   Stereo processWet(Stereo x)noexcept{
     if(mode_==0)return align_.process(nonlinear(x),24);
-    auto a=u1_.process(scale(x,2.)),b=u1_.process({});
-    if(mode_==1){auto y=d1_.process(nonlinear(a));d1_.process(nonlinear(b));return align_.process(y,8);}
-    auto y=d1_.process(oversample2(a));d1_.process(oversample2(b));return y;
+    auto [a,b]=u1_.interpolate(x);
+    // Keep stateful processing in strict time order.
+    if(mode_==1){
+      const auto first=nonlinear(a);
+      return align_.process(d1_.decimate(first,nonlinear(b)),8);
+    }
+    const auto first=oversample2(a);
+    return d1_.decimate(first,oversample2(b));
   }
   void targets(const Params& p)noexcept{
     midDrive_.t=dbGain(p[pCorrMidDrive]);sideDrive_.t=dbGain(p[pCorrSideDrive]);

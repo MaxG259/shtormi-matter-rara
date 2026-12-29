@@ -7,7 +7,7 @@
 
 **RARA** is an experimental instrument for transforming a single sample into playable textures, rhythms and cinematic sound. The long-term idea is to put classic sampling and granular synthesis into one tactile, industrial interface. No cloud. No telemetry. No account.
 
-> **Status: 1.0 review candidate, not an accepted release.** WAV/AIFF/MP3/FLAC, Classic, Pitch Independent (phase-aligned OLA), Granular, modulation, ten-module FX chain, portable state and original monochrome native editor are implemented. Independent source review and correction are recorded in MAT-016. The long performance gate failed. Host acceptance and listening remain open.
+> **Status: 1.0 review candidate, not an accepted release.** WAV/AIFF/MP3/FLAC, Classic, Pitch Independent (phase-aligned OLA), Granular, modulation, ten-module FX chain, portable state and native editor with phosphor reticles are implemented. Independent source review and correction are recorded in MAT-016. The long performance gate failed. Host acceptance and listening remain open.
 
 ## Signal architecture
 
@@ -30,7 +30,7 @@ The classic and granular paths now share a single immutable sample asset, 16 voi
 | pluginval strictness 5 and 10 | PASS (native editor, processing, state, automation; no loaded sample) |
 | FL Studio combined sample / FX / state acceptance | PENDING (MAT-002 basic tone accepted by owner) |
 | Independent review | Initial source review and targeted corrections complete, release blocked |
-| 600 s per workload at 48 kHz / 128 | FAIL with 1 MVP, 1 Full and 78 Mixed deadline misses |
+| 600 s per workload at 48 kHz / 128 | FAIL with 1 MVP, 0 Full and 0 Mixed deadline misses |
 | Classic / independent / granular / modulation / advanced FX | IMPLEMENTED; real host acceptance pending |
 
 See [MAT-016 review candidate](docs/MAT-016-STATUS.md) for current evidence and limitations; [MAT-008 validation](docs/MAT-008-STATUS.md) is the prior baseline; [MAT-002 validation](docs/MAT-002-STATUS.md) records the foundation. The tests are not a substitute for real DAW acceptance or finished-product performance gates.

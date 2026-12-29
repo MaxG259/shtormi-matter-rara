@@ -26,6 +26,13 @@ static unsigned long long threadCycles() noexcept {
 #endif
   return cycles;
 }
+static unsigned processor() noexcept {
+#ifdef _WIN32
+  return GetCurrentProcessorNumber();
+#else
+  return ~0u;
+#endif
+}
 using namespace rara;
 int main(int argc,char** argv){
   constexpr int rate=48000,block=128;
@@ -53,13 +60,16 @@ int main(int argc,char** argv){
   for(int n=0;n<150;++n)core.render(outputs,2,block,&view,p);
   std::vector<double> times(count);int misses=0;double sum=0.;
   std::vector<unsigned long long> cycles(count);
+  std::vector<unsigned> cpuIn(count),cpuOut(count);
   auto before=allocs.load();auto beforeFree=frees.load();
   auto wall=std::chrono::steady_clock::now();
   for(int n=0;n<count;++n){
     if(n%128==0){p[pMix]=n%256==0?70:55;p[pCutoff]=n%256==0?12000:3000;}
+    cpuIn[n]=processor();
     const auto cpuStart=threadCycles();
     auto start=std::chrono::steady_clock::now();core.render(outputs,2,block,&view,p);times[n]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
     cycles[n]=threadCycles()-cpuStart;
+    cpuOut[n]=processor();
     misses+=times[n]>=double(block)*1e6/rate;
     for(int i=0;i<block;++i){if(!std::isfinite(l[i])||!std::isfinite(r[i])||std::abs(l[i])>1.||std::abs(r[i])>1.)return 5;sum+=l[i];}
     if(core.active()!=16||core.grainsActive()>maxGrains)return 6;
@@ -67,7 +77,7 @@ int main(int argc,char** argv){
   auto diff=allocs.load()-before,df=frees.load()-beforeFree;
   auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-wall).count();
   for(int n=0;n<count;++n)if(times[n]>=double(block)*1e6/rate)
-    std::cout<<"late_block="<<n<<" us="<<times[n]<<" thread_cycles="<<cycles[n]<<"\n";
+    std::cout<<"late_block="<<n<<" us="<<times[n]<<" thread_cycles="<<cycles[n]<<" cpu_in="<<cpuIn[n]<<" cpu_out="<<cpuOut[n]<<"\n";
   std::sort(cycles.begin(),cycles.end());
   std::sort(times.begin(),times.end());const auto p99=times[std::min(count-1,int(count*.99))],p999=times[std::min(count-1,int(count*.999))];
   std::cout<<(mixed?"mixed":full?"full":"mvp")<<" 16 voices 128/48000, "<<count<<" blocks audio_seconds="<<double(count)*block/rate<<" wall_seconds="<<elapsed<<" p99_us="<<p99<<" p99.9_us="<<p999<<" max_us="<<times.back()<<" deadline_misses="<<misses<<" allocated="<<diff<<" freed="<<df<<" median_cycles="<<cycles[count/2]<<" max_cycles="<<cycles.back()<<" checksum="<<sum<<"\n";

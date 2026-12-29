@@ -19,6 +19,38 @@ double alias(int mode,double drive){
   }const double fundamental=amplitude(fundRe,fundIm,n);return std::sqrt(std::max(0.,2.*energy/n-fundamental*fundamental))/fundamental;
 }
 int main(){
+  // Compare both phases against direct convolution, including ring wrap and reset.
+  Halfband33 up,down;
+  std::array<double,33> taps{};
+  double sum=0.;
+  for(int k=0;k<33;++k){
+    const int n=k-16;
+    const double sinc=n==0?.5:std::sin(std::numbers::pi*n*.5)/(std::numbers::pi*n);
+    taps[k]=sinc*(.54-.46*std::cos(2.*std::numbers::pi*k/32.));sum+=taps[k];
+  }
+  std::array<Stereo,33> h{};
+  auto reference=[&](Stereo x){
+    for(int k=32;k>0;--k)h[k]=h[k-1];
+    h[0]=x;Stereo y{};
+    for(int k=0;k<33;++k)y=add(y,scale(h[k],taps[k]/sum));
+    return y;
+  };
+  auto near=[](Stereo a,Stereo b){return std::abs(a.l-b.l)<1e-12&&std::abs(a.r-b.r)<1e-12;};
+  for(int phase=0;phase<2;++phase){
+    h={};
+    for(int i=0;i<512;++i){
+      if(i==203){up.reset();down.reset();h={};}
+      Stereo x{std::sin(i*.79),std::cos(i*.31)},z{-.5*x.r,x.l};
+      if(phase==0){
+        const auto pair=up.interpolate(x);
+        CHECK(near(pair[0],reference(scale(x,2.))));
+        CHECK(near(pair[1],reference({})));
+      }else{
+        CHECK(near(down.decimate(x,z),reference(x)));
+        reference(z);
+      }
+    }
+  }
   auto p=defaults();Corrosion c;c.reset(48000,p);auto a=allocs.load(),d=frees.load();
   for(int n=0;n<100;++n){Stereo x{n==0?.25:0.,n==0?-.5:0.};auto y=c.process(x,p);CHECK(y.l==(n==corrosionLatency?.25:0.)&&y.r==(n==corrosionLatency?-.5:0.));}
   CHECK(allocs.load()==a&&frees.load()==d);

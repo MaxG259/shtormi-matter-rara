@@ -1,13 +1,17 @@
 #pragma once
 #include "IControls.h"
 #include "FxOrder.h"
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <numbers>
 namespace rara_ui {
 using namespace iplug;
 using namespace igraphics;
 inline const IColor paper(255,244,244,242),ink(255,15,16,17),line(255,160,161,160),silver(255,214,214,212);
+inline const IColor phosphor(255,182,255,101),phosphorDim(190,83,133,61),phosphorWash(72,159,236,86);
 class Panel final:public IControl {
   IColor color_;
 public:
@@ -18,7 +22,35 @@ class Logo final:public IControl {
   IBitmap bitmap_;
 public:
   Logo(IRECT r,IBitmap bitmap):IControl(r),bitmap_(bitmap){SetIgnoreMouse(true);SetAccessibleRole(EAccessibleRole::Image);SetAccessibleLabel("SHTORMI original logo");}
-  void Draw(IGraphics& g)override{g.DrawFittedBitmap(bitmap_,mRECT);}
+  void Draw(IGraphics& g)override{const IBlend blend(EBlend::Default,.62f);g.DrawFittedBitmap(bitmap_,mRECT,&blend);}
+};
+inline void drawReticleCorners(IGraphics& g,const IRECT& bounds,const IColor& color){
+  const auto r=bounds.GetPadded(-2.f);const float len=std::min(8.f,std::min(r.W(),r.H())*.22f);
+  constexpr float stroke=1.f;
+  g.DrawLine(color,r.L,r.T+len,r.L,r.T,nullptr,stroke);g.DrawLine(color,r.L,r.T,r.L+len,r.T,nullptr,stroke);
+  g.DrawLine(color,r.R-len,r.T,r.R,r.T,nullptr,stroke);g.DrawLine(color,r.R,r.T,r.R,r.T+len,nullptr,stroke);
+  g.DrawLine(color,r.L,r.B-len,r.L,r.B,nullptr,stroke);g.DrawLine(color,r.L,r.B,r.L+len,r.B,nullptr,stroke);
+  g.DrawLine(color,r.R-len,r.B,r.R,r.B,nullptr,stroke);g.DrawLine(color,r.R,r.B-len,r.R,r.B,nullptr,stroke);
+}
+class OpticButton final:public IVButtonControl {
+  bool dark_;
+public:
+  OpticButton(const IRECT& r,IActionFunction action,const char* label,const IVStyle& style,bool dark)
+    :IVButtonControl(r,action,label,style),dark_(dark){}
+  void DrawWidget(IGraphics& g)override{
+    IVButtonControl::DrawWidget(g);
+    drawReticleCorners(g,mWidgetBounds,dark_?phosphor:IColor(255,61,103,43));
+  }
+};
+class OpticToggle final:public IVToggleControl {
+  bool dark_;
+public:
+  OpticToggle(const IRECT& r,int id,const char* label,const IVStyle& style,bool dark)
+    :IVToggleControl(r,id,label,style),dark_(dark){}
+  void DrawWidget(IGraphics& g)override{
+    IVToggleControl::DrawWidget(g);
+    drawReticleCorners(g,mWidgetBounds,dark_?phosphor:IColor(255,61,103,43));
+  }
 };
 class MetalKnob final:public IVKnobControl {
 public:
@@ -39,12 +71,37 @@ public:
       const int v=23+int(82.f*light*light*light*light)+3*(n%2);
       g.FillTriangle(IColor(255,v,v,v),x,y,x+rim*std::cos(a),y+rim*std::sin(a),x+rim*std::cos(b),y+rim*std::sin(b));
     }
-    for(int n=1;n<9;++n)g.DrawCircle(IColor(39,180,180,180),x,y,radius*(.5f+.05f*n),nullptr,.5f);
-    g.FillCircle(IColor(218,20,20,20),x,y,radius*.61f);
+    // Compact compass scale and sonar rings read clearly without obscuring the value.
+    for(int n=0;n<48;++n){const float a=float(n)*7.5f;const bool major=n%6==0;
+      g.DrawRadialLine(major?phosphor:IColor(170,160,213,137),x,y,a,radius*(major?.81f:.85f),radius*(major?.95f:.91f),nullptr,major?1.05f:.7f);
+    }
+    g.DrawCircle(IColor(91,119,197,88),x,y,radius*.73f,nullptr,.7f);
+    g.DrawCircle(IColor(52,180,180,180),x,y,radius*.68f,nullptr,.5f);
+    // Reticle stops at the readout, so its ticks cannot bisect a digit.
+    g.FillCircle(IColor(255,10,26,18),x,y,radius*.68f);
+    const IColor grid(85,104,197,122);
+    for(int n=-2;n<=2;++n){
+      const float d=radius*n*.21f;
+      const float span=radius*(std::abs(n)==2?.49f:.61f);
+      g.DrawLine(grid,x-span,y+d,x+span,y+d,nullptr,.65f);
+      g.DrawLine(grid,x+d,y-span,x+d,y+span,nullptr,.65f);
+    }
+    g.DrawCircle(IColor(155,131,218,122),x,y,radius*.47f,nullptr,.8f);
+    for(int n=0;n<4;++n){
+      const float angle=90.f*n;
+      g.DrawRadialLine(phosphor,x,y,angle,radius*.32f,radius*.7f,nullptr,1.15f);
+      g.DrawArc(IColor(220,154,243,120),x,y,radius*.66f,angle+10.f,angle+30.f,nullptr,1.f);
+    }
+    const float h=std::min(7.f,radius*.32f);
+    g.FillRect(IColor(245,10,21,15),IRECT(x-radius*.66f,y-h,x+radius*.66f,y+h));
     g.DrawArc(IColor(255,184,184,181),x,y,radius-.8f,-140.f,5.f,nullptr,1.35f);
     g.DrawArc(IColor(255,9,9,9),x,y,radius-.7f,25.f,170.f,nullptr,1.5f);
   }
-  void DrawPointer(IGraphics& g,float angle,float cx,float cy,float radius)override{g.DrawRadialLine(IColor(255,239,239,237),cx,cy,angle,radius*.67f,radius*.94f,nullptr,2.1f);}
+  void DrawPointer(IGraphics& g,float angle,float cx,float cy,float radius)override{
+    if(angle>-135.f)g.DrawArc(phosphorDim,cx,cy,radius*1.015f,-135.f,angle,nullptr,2.f);
+    g.DrawRadialLine(phosphorDim,cx,cy,angle,radius*.62f,radius*.98f,nullptr,3.8f);
+    g.DrawRadialLine(phosphor,cx,cy,angle,radius*.65f,radius*.95f,nullptr,1.7f);
+  }
 };
 class Hero final:public IControl {
   const std::atomic<float>& l_;const std::atomic<float>& r_;
@@ -73,7 +130,8 @@ public:
       g.FillTriangle(IColor(255,231,231,229),x+w*.24f,y+h,x+w*.48f,y+4.f,x+w*.42f,y+h);
     }
     // Opaque mark plate conceals the source artwork's byline before the original logo is drawn.
-    g.FillRect(ink,IRECT(x,y,x+242.f,y+48.f));
+    g.FillRect(ink,IRECT(x,y,x+184.f,y+35.f));
+    g.DrawLine(phosphorDim,x+12.f,y+44.f,x+229.f,y+44.f,nullptr,.8f);
     const float level=std::clamp(std::max(l_.load(std::memory_order_relaxed),r_.load(std::memory_order_relaxed)),0.f,1.f);
     // Fixed sparse CPU-side particles respond to the audio meter without touching audio state.
     for(unsigned n=0;n<56;++n){
@@ -84,7 +142,14 @@ public:
       const int v=34+int(96*level)+int(n%4)*5;
       g.FillCircle(IColor(155,std::min(v,255),std::min(v,255),std::min(v,255)),px,py,.45f+level*1.05f);
     }
-    ++tick_;g.DrawLine(silver,x+10.f,y+h-1.f,x+w-10.f,y+h-1.f,nullptr,1.f);
+    ++tick_;
+    const float mark=12.f;
+    for(const auto& corner:std::array<std::array<float,2>,4>{{{{x+10.f,y+10.f}},{{x+w-10.f,y+10.f}},{{x+10.f,y+h-10.f}},{{x+w-10.f,y+h-10.f}}}}){
+      const float sx=corner[0]<x+w*.5f?1.f:-1.f,sy=corner[1]<y+h*.5f?1.f:-1.f;
+      g.DrawLine(phosphorDim,corner[0],corner[1],corner[0]+sx*mark,corner[1],nullptr,1.f);
+      g.DrawLine(phosphorDim,corner[0],corner[1],corner[0],corner[1]+sy*mark,nullptr,1.f);
+    }
+    g.DrawLine(phosphorDim,x+10.f,y+h-1.f,x+w-10.f,y+h-1.f,nullptr,1.f);
   }
 };
 class Meter final:public IControl {
@@ -94,7 +159,7 @@ public:
   void Draw(IGraphics& g)override{
     g.FillRect(ink,mRECT);float w=mRECT.W()-8.f;
     float l=std::clamp(l_.load(),0.f,1.f),r=std::clamp(r_.load(),0.f,1.f);
-    for(int k=0;k<2;++k){const auto level=k?r:l;float y=mRECT.T+4.f+k*7.f;g.FillRect(IColor(255,55,55,55),IRECT(mRECT.L+4,y,mRECT.R-4,y+4));g.FillRect(silver,IRECT(mRECT.L+4,y,mRECT.L+4+w*level,y+4));}
+    for(int k=0;k<2;++k){const auto level=k?r:l;float y=mRECT.T+4.f+k*7.f;g.FillRect(IColor(255,37,48,31),IRECT(mRECT.L+4,y,mRECT.R-4,y+4));g.FillRect(phosphor,IRECT(mRECT.L+4,y,mRECT.L+4+w*level,y+4));}
     char status[96]{};std::snprintf(status,sizeof(status),"PRESSURE %.0f%% | CEILING %.0f%%",100.*pressure_.load(),100.*limiter_.load());
     g.DrawText(text_,status,IRECT(mRECT.L,mRECT.T+21,mRECT.R,mRECT.B));
   }

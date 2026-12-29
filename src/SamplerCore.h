@@ -40,7 +40,8 @@ class SamplerCore {
     double cursor=0.,independentCursor=0.,pitchModeMix=0.,scan=0.,spawnClock=0.,phase=0.,step=0.,targetStep=0.;IndependentPitch pitch;
     std::uint32_t random=1;TptFilter filter;ModEnvelope modulation;double mixMod=0.;
   };
-  struct Grain {bool active=false;std::size_t voice=0;unsigned age=0,length=0,shape=0;double cursor=0.,step=0.,left=1.,right=1.,windowStep=0.;};
+  struct Grain {bool active=false;std::uint8_t voice=0;unsigned age=0,length=0,shape=0;double cursor=0.,step=0.,left=1.,right=1.,windowStep=0.;};
+  static_assert(maxVoices<=256 && sizeof(Grain)<=64);
   std::array<Voice,maxVoices> voices_{};std::array<Grain,maxGrains> grains_{};
   std::array<MidiEvent,maxEvents> events_{};std::array<double,16> bend_{},wheel_{};
   struct Held {std::uint64_t age=0;int velocity=0;};
@@ -59,7 +60,8 @@ class SamplerCore {
   double rate_=48000.,gain_=.5,mix_=0.,pos_=0.,globalMixMod_=0.;FilterControls filter_;FxRack fx_;
   static Stereo pcm(const PlaybackView& v,double x,bool loop)noexcept{
     const auto& a=*v.asset;
-    const auto frame=std::uint32_t(x);
+    // The 60 s / 96 kHz asset cap fits in a signed conversion.
+    const auto frame=std::uint32_t(int(x));
     const auto next=frame+1<v.trimEnd?frame+1:(loop?v.trimStart:frame);
     const auto i=std::size_t(frame)*a.channels,j=std::size_t(next)*a.channels;
     const double frac=x-frame;
@@ -163,7 +165,7 @@ class SamplerCore {
     auto pan=r3*m.apply(ModTarget::spread,p[pSpread],100.,0.,100.)/100.;
     const double direction=p[pReverse]>=.5?-1.:1.;
     const auto frames=std::max(2u,unsigned(std::round(m.apply(ModTarget::size,p[pSize],120.,10.,250.)*rate_/1000.)));
-    g={true,i,0,frames,unsigned(std::clamp(p[pShape],0.,2.)),
+    g={true,std::uint8_t(i),0,frames,unsigned(std::clamp(p[pShape],0.,2.)),
       wrapCursor(v.scan+offset,asset.trimStart,asset.trimEnd),direction*v.step*std::exp2(pitch/1200.),std::sqrt(1.-pan),std::sqrt(1.+pan),1024./(frames-1)};
   }
 public:
@@ -238,7 +240,7 @@ public:
         std::array<double,maxVoices> cl{},cr{},gl{},gr{};
         for(std::size_t i=0;i<voices_.size();++i){auto& v=voices_[i];if(!v.active)continue;envelope(i,p);if(!v.active)continue;
           const auto env=v.modulation.next(p,rate_);
-          if(voiceMod)mods[i]=matrix_.evaluate(env,v.velocity,wheel_[v.channel]);
+          if(voiceMod)matrix_.evaluateInto(mods[i],env,v.velocity,wheel_[v.channel]);
           const auto& m=voiceMod?mods[i]:shared;
           const auto target=v.targetStep*(localPitch?v.tuning.get(m.get(ModTarget::tune)):commonPitch);
           v.step+=(target-v.step)*pitchSlew;if(localMix)v.mixMod+=(m.get(ModTarget::mix)-v.mixMod)*smooth;else v.mixMod=globalMixMod_;
@@ -272,12 +274,16 @@ public:
           if(p[pFreeze]<.5)v.scan=wrapCursor(v.scan+scanStep,start,end);
         }
         for(auto& g:grains_)if(g.active){
-          if(!voices_[g.voice].active||g.age>=g.length){g.active=false;continue;}
-          const double index=std::min(1024.,double(g.age)*g.windowStep);const auto a=std::min(1023u,unsigned(index));const double fraction=index-a;
+          // deactive() clears the voice's grains. Expiry is handled after its last frame.
+          const double index=double(int(g.age))*g.windowStep;
+          const int a=std::min(1023,int(index));
+          const double fraction=std::min(1.,index-a);
           auto w=windows_[g.shape][a]+fraction*(windows_[g.shape][a+1]-windows_[g.shape][a]);
           const auto sample=pcm(*asset,g.cursor,true);
           gl[g.voice]+=sample.l*w*g.left;gr[g.voice]+=sample.r*w*g.right;
-          g.cursor=wrapCursor(g.cursor+g.step,start,end);if(++g.age>=g.length)g.active=false;
+          g.cursor+=g.step;
+          if(g.cursor>=end||g.cursor<start)g.cursor=wrapCursor(g.cursor,start,end);
+          if(++g.age>=g.length)g.active=false;
         }
         for(std::size_t i=0;i<voices_.size();++i)if(voices_[i].active){
           auto& v=voices_[i];const auto& m=voiceMod?mods[i]:shared;
