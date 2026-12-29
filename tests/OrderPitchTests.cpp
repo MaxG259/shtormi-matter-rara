@@ -27,17 +27,20 @@ int main(){
   for(unsigned n=0;n<asset->frames;++n){asset->samples[n*2]=float(.5*std::sin(2*std::numbers::pi*440*n/48000.));asset->samples[n*2+1]=asset->samples[n*2]*.7f;}
   PlaybackView view{asset,0,asset->frames,69.,1,440.};
   p=defaults();p[pAttack]=p[pDecay]=p[pRelease]=0;p[pGain]=100;p[pPitchMode]=1;
-  SamplerCore core;core.reset(48000,p);core.queue({0,0,81,127,MidiKind::noteOn});
-  std::array<double,128> l{},r{};double* outputs[]{l.data(),r.data()};
-  int crossings=0,first=-1,last=-1;double prev=0.;
-  alloc=allocs.load();free=frees.load();
-  for(int block=0;block<800;++block){core.render(outputs,2,128,&view,p);
-    for(int i=0;i<128;++i){int n=block*128+i;if(std::abs(l[i])>.0001){if(first<0)first=n;last=n;}
-      if(n>corrosionLatency+24000&&n<=corrosionLatency+72000&&prev<=0.&&l[i]>0.)++crossings;prev=l[i];CHECK(std::abs(r[i]-.7*l[i])<1e-7);}
+  SamplerCore core;std::array<double,128> l{},r{};double* outputs[]{l.data(),r.data()};
+  for(int note : {81,57}){
+    const double expected=note==81?880.:220.;
+    core.reset(48000,p);core.queue({0,0,note,127,MidiKind::noteOn});
+    int crossings=0,first=-1,last=-1;double prev=0.;
+    alloc=allocs.load();free=frees.load();
+    for(int block=0;block<800;++block){core.render(outputs,2,128,&view,p);
+      for(int i=0;i<128;++i){int n=block*128+i;if(std::abs(l[i])>.0001){if(first<0)first=n;last=n;}
+        if(n>corrosionLatency+24000&&n<=corrosionLatency+72000&&prev<=0.&&l[i]>0.)++crossings;prev=l[i];CHECK(std::abs(r[i]-.7*l[i])<1e-7);}
+    }
+    std::cout<<"integrated note="<<note<<" crossings="<<crossings<<" duration="<<last-first+1<<"\n";
+    CHECK(std::abs(1200.*std::log2(double(crossings)/expected))<=5.);CHECK(std::abs(double(last-first+1)/asset->frames-1.)<=.02);
+    CHECK(allocs.load()==alloc&&frees.load()==free);
   }
-  std::cout<<"integrated +12 crossings="<<crossings<<" duration="<<last-first+1<<"\n";
-  CHECK(std::abs(1200.*std::log2(double(crossings)/880.))<=5.);CHECK(std::abs(double(last-first+1)/asset->frames-1.)<=.02);
-  CHECK(allocs.load()==alloc&&frees.load()==free);
   // A/B traversal while independent remains selected; safe mode change and 16 voices.
   p[pLoop]=1;p[pMix]=70;core.reset(48000,p);for(int n=0;n<16;++n)core.queue({0,0,48+n,100,MidiKind::noteOn});
   for(int block=0;block<100;++block){if(block==30)p[pPitchMode]=0;if(block==60)p[pPitchMode]=1;core.render(outputs,2,128,&view,p);for(double x:l)CHECK(std::isfinite(x)&&std::abs(x)<=1.);}

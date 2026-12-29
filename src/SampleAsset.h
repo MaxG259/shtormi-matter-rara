@@ -105,6 +105,9 @@ inline DecodeResult decodeAudio(std::span<const std::uint8_t> b) {
     channels=unsigned(number(fmt,0,2,true));frames=std::uint32_t(number(fmt,2,4,true));bits=unsigned(number(fmt,6,2,true));
     auto sr=extendedRate(fmt,8);if(!sr)return fail(DecodeError::unsupported);rate=*sr;
     if(aifc) {
+      if(fmt.size()<23)return fail(DecodeError::malformed);
+      const auto nameBytes=std::size_t(1)+fmt[22];
+      if(22+nameBytes+(nameBytes&1u)!=fmt.size())return fail(DecodeError::malformed);
       if(four(fmt,18,"sowt"))be=false;
       else if(four(fmt,18,"fl32")||four(fmt,18,"FL32")){floating=true;if(bits!=32)return fail(DecodeError::malformed);}
       else if(four(fmt,18,"fl64")||four(fmt,18,"FL64")){floating=true;if(bits!=64)return fail(DecodeError::malformed);}

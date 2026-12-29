@@ -23,11 +23,21 @@ Bytes ai(){
   num(b,0x8000,2,true);num(b,0x4000,2,true);num(b,0,2,true);num(b,0x7fff,2,true);
   for(unsigned i=0;i<4;++i)b[4+i]=std::uint8_t((b.size()-8)>>(8*(3-i)));return b;
 }
+Bytes aifc(bool withName=true){
+  Bytes b;tag(b,"FORM");num(b,0,4,true);tag(b,"AIFC");tag(b,"COMM");num(b,withName?28:22,4,true);
+  num(b,1,2,true);num(b,4,4,true);num(b,16,2,true);num(b,0x400e,2,true);num(b,0xac44000000000000ull,8,true);tag(b,"NONE");
+  if(withName){num(b,4,1);tag(b,"test");num(b,0,1);}
+  tag(b,"SSND");num(b,16,4,true);num(b,0,4,true);num(b,0,4,true);
+  num(b,0x8000,2,true);num(b,0x4000,2,true);num(b,0,2,true);num(b,0x7fff,2,true);
+  for(unsigned i=0;i<4;++i)b[4+i]=std::uint8_t((b.size()-8)>>(8*(3-i)));return b;
+}
 template<class Pred> bool until(Pred p){for(int i=0;i<500;++i){if(p())return true;std::this_thread::sleep_for(std::chrono::milliseconds(2));}return false;}
 int main(int argc,char** argv){
   auto w=wave();putLE(w,44,0x8000,2);putLE(w,46,0x4000,2);putLE(w,50,0x7fff,2);
   auto a=decodeAudio(w);CHECK(a.asset&&a.asset->rate==44100&&a.asset->frames==4&&a.asset->samples[0]==-1.f&&a.asset->samples[1]==.5f&&a.asset->samples[3]<1.f);
   auto b=decodeAudio(ai());CHECK(b.asset&&b.asset->samples==a.asset->samples);
+  auto compressedAiff=decodeAudio(aifc());CHECK(compressedAiff.asset&&compressedAiff.asset->samples==a.asset->samples);
+  CHECK(decodeAudio(aifc(false)).error==DecodeError::malformed);
   auto odd=wave(3,22050,1,8);odd[44]=0;odd[45]=128;odd[46]=255;CHECK(decodeAudio(odd).asset->samples[1]==0);
   auto stereo=wave(4,96000,2,24);putLE(stereo,44,0x800000,3);CHECK(decodeAudio(stereo).asset->samples[0]==-1);
   auto floatW=wave(2,48000,1,32,3);putLE(floatW,44,0x7fc00000,4);CHECK(decodeAudio(floatW).error==DecodeError::nonfinite);

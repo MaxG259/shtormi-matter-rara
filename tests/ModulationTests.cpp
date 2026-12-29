@@ -21,6 +21,16 @@ int main(){
   CHECK(m.evaluate(0.,0.,0.).get(ModTarget::tune)==.5);
   p[routeSource(1)]=int(ModSource::lfo1);p[routeTarget(1)]=int(ModTarget::density);p[routeDepth(1)]=100;
   p[pLfo1Rate]=1;m.reset();m.begin(p,48000);for(int i=0;i<=12000;++i)m.next();CHECK(m.evaluate(0.,0.,0.).get(ModTarget::density)>.999);
+  // Interleave shared and voice-specific edges, including the same destination.
+  p=defaults();p[pMacro1]=50;
+  for(int n=0;n<8;++n){
+    p[routeSource(n)]=int(std::array{ModSource::velocity,ModSource::macro1,ModSource::wheel,ModSource::env2}[n%4]);
+    p[routeTarget(n)]=int(ModTarget::mix);p[routeDepth(n)]=10;
+  }
+  m.begin(p,48000);m.next();
+  CHECK(m.perVoice(ModTarget::mix)&&!m.perVoice(ModTarget::tune));
+  CHECK(std::abs(m.evaluate(.25,.75,1.).get(ModTarget::mix)-.5)<1e-12);
+  CHECK(std::abs(m.evaluate(.5,.25,0.).get(ModTarget::mix)-.25)<1e-12);
   auto asset=std::make_shared<SampleAsset>();asset->rate=48000;asset->channels=1;asset->frames=48000;asset->samples.resize(48000);
   for(unsigned i=0;i<48000;++i)asset->samples[i]=float(.5*std::sin(2*std::numbers::pi*440*i/48000.));
   PlaybackView view{asset,0,48000,69.,1};std::array<double,1024> l{},r{};double* out[]{l.data(),r.data()};

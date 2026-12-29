@@ -7,7 +7,7 @@
 
 **RARA** is an experimental instrument for transforming a single sample into playable textures, rhythms and cinematic sound. The long-term idea is to put classic sampling and granular synthesis into one tactile, industrial interface. No cloud. No telemetry. No account.
 
-> **Status: 1.0 review candidate, not an accepted release.** WAV/AIFF/MP3/FLAC, Classic, Pitch Independent (phase-aligned OLA), Granular, modulation, ten-module FX chain, portable state and original monochrome native editor are implemented. Host acceptance, listening, performance and independent review remain explicitly gated.
+> **Status: 1.0 review candidate, not an accepted release.** WAV/AIFF/MP3/FLAC, Classic, Pitch Independent (phase-aligned OLA), Granular, modulation, ten-module FX chain, portable state and original monochrome native editor are implemented. Independent source review and correction are recorded in MAT-016. The long performance gate failed. Host acceptance and listening remain open.
 
 ## Signal architecture
 
@@ -27,9 +27,10 @@ The classic and granular paths now share a single immutable sample asset, 16 voi
 | --- | --- |
 | Windows x64 Release build | PASS |
 | Headless CTest | See current MAT-016 local evidence (10 suites plus standalone performance) |
-| pluginval strictness 5 | PASS (native editor, processing, state, automation; no loaded sample) |
+| pluginval strictness 5 and 10 | PASS (native editor, processing, state, automation; no loaded sample) |
 | FL Studio combined sample / FX / state acceptance | PENDING (MAT-002 basic tone accepted by owner) |
-| Independent review | PENDING |
+| Independent review | Initial source review and targeted corrections complete, release blocked |
+| 600 s per workload at 48 kHz / 128 | FAIL with 1 MVP, 1 Full and 78 Mixed deadline misses |
 | Classic / independent / granular / modulation / advanced FX | IMPLEMENTED; real host acceptance pending |
 
 See [MAT-016 review candidate](docs/MAT-016-STATUS.md) for current evidence and limitations; [MAT-008 validation](docs/MAT-008-STATUS.md) is the prior baseline; [MAT-002 validation](docs/MAT-002-STATUS.md) records the foundation. The tests are not a substitute for real DAW acceptance or finished-product performance gates.
@@ -51,7 +52,7 @@ ctest --test-dir $build -C Release --output-on-failure
 pluginval --strictness-level 5 --validate "$build/out/RARA.vst3"
 ```
 
-The built VST3 bundle is under `$build/out/RARA.vst3`. Automatic installation is disabled. Install only after reviewing the bundle; the user chooses the DAW scan path. For DSP-only work, configure with `-DRARA_BUILD_VST3=OFF` and build the available test targets.
+The built VST3 bundle is under `$build/out/RARA.vst3`. Automatic installation is disabled. The procedural header is the default. For private regression builds, optionally configure with `-DRARA_HERO_PNG=<absolute-path-to-owner-approved-1536x1024.png>`. The entire PNG is embedded, with the top section shown in the editor. Keep private assets outside the repository. Install only after reviewing the bundle; the user chooses the DAW scan path. For DSP-only work, configure with `-DRARA_BUILD_VST3=OFF` and build the available test targets.
 
 ## Roadmap / material states
 

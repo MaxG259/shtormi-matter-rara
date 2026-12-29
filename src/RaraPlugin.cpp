@@ -24,19 +24,25 @@ public:
   using EditTrim=std::function<void(std::uint32_t,std::uint32_t,std::uint64_t)>;
   SamplePanel(const IRECT& r,rara::AssetService& assets,const IText& text,EditTrim edit):IControl(r),assets_(assets),text_(text),edit_(std::move(edit)){SetAccessibleRole(EAccessibleRole::Image);SetAccessibleLabel("Sample waveform. Use trim buttons for keyboard editing.");}
   void Draw(IGraphics& g) override {
+    using namespace rara_ui;
     auto snap=assets_.snapshot();
     g.FillRect(IColor(255,231,231,229),mRECT);
     IRECT plot(mRECT.L+8,mRECT.T+6,mRECT.R-8,mRECT.B-25);
     if(snap.asset){
       auto left=plot.L+plot.W()*float(snap.trimStart)/snap.asset->frames;
       auto right=plot.L+plot.W()*float(snap.trimEnd)/snap.asset->frames;
-      g.FillRect(IColor(255,205,205,202),IRECT(left,plot.T,right,plot.B));
+      g.FillRect(paper,IRECT(left,plot.T,right,plot.B));
       float cy=(plot.T+plot.B)*.5f;
       for(std::size_t i=0;i<rara::waveformBins;++i){
         float x=plot.L+plot.W()*(float(i)+.5f)/rara::waveformBins;
         float y=snap.asset->peaks[i]*plot.H()*.46f;
-        g.DrawLine(IColor(255,18,18,18),x,cy-y,x,cy+y);
+        const auto halfBin=plot.W()/(2.f*rara::waveformBins);
+        g.FillRect(x>=left&&x<right?ink:line,IRECT(x-halfBin,cy-y,x+halfBin,cy+y));
       }
+      g.DrawLine(ink,left,plot.T,left,plot.B);
+      g.DrawLine(ink,right,plot.T,right,plot.B);
+      g.FillTriangle(ink,left-4,plot.T,left+4,plot.T,left,plot.T+7);
+      g.FillTriangle(ink,right-4,plot.B,right+4,plot.B,right,plot.B-7);
     }
     const char* status="Drop WAV / AIFF / MP3 / FLAC here";char buf[160]{};
     if(snap.status==rara::ImportStatus::loading)status="Loading sample...";
@@ -108,14 +114,21 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
       .WithColor(kPR,dark?IColor(255,80,80,81):IColor(255,179,179,177)).WithColor(kFR,dark?silver:IColor(255,55,55,55))
       .WithColor(kHL,IColor(64,120,120,120)).WithColor(kX1,dark?silver:IColor(255,82,82,82));};
     const auto lightStyle=styleFor(false),darkStyle=styleFor(true);
-    g->AttachControl(new Hero(IRECT(0,0,1200,168),peakL_,peakR_),heroTag);
-    auto heroTitle=IText(58.f,paper,boldFont).WithAlign(EAlign::Near);
-    g->AttachControl(new ITextControl(IRECT(290,54,1148,142),"MATTER RARA",heroTitle));
+    IBitmap heroBitmap;
+#ifdef RARA_PRIVATE_HERO
+    heroBitmap=g->LoadBitmap("rara-hero.png");
+#endif
+    const bool hasHero=heroBitmap.IsValid();
+    g->AttachControl(new Hero(IRECT(0,0,1200,168),peakL_,peakR_,heroBitmap),heroTag);
+    if(!hasHero){
+      auto heroTitle=IText(58.f,paper,boldFont).WithAlign(EAlign::Near);
+      g->AttachControl(new ITextControl(IRECT(290,54,1148,142),"MATTER RARA",heroTitle));
+    }
     g->AttachControl(new ITextControl(IRECT(20,15,50,42),"BY",IText(11.f,paper,boldFont)));
     auto mark=g->LoadBitmap("shtormi-logo.png");
     if(mark.IsValid())g->AttachControl(new Logo(IRECT(54,16,226,41),mark));
     else g->AttachControl(new ITextControl(IRECT(54,14,226,42),"SHTORMI",IText(16.f,paper,boldFont).WithAlign(EAlign::Near)));
-    g->AttachControl(new ITextControl(IRECT(1070,123,1188,152),"VOL 1",IText(22.f,paper,boldFont)));
+    if(!hasHero)g->AttachControl(new ITextControl(IRECT(1070,123,1188,152),"VOL 1",IText(22.f,paper,boldFont)));
     g->AttachControl(new Meter(IRECT(940,8,1180,54),peakL_,peakR_,limiterReduction_,pressureReduction_,white),meterTag);
     constexpr std::array<const char*,5> groups{"main","fx-a","fx-b","mod","order"};
     auto switchPage=[groups](IControl* c,int selected){auto* ui=c->GetUI();for(int n=0;n<int(groups.size());++n)ui->ForControlInGroup(groups[n],[n,selected](IControl* control){control->Hide(n!=selected);});ui->SetKeyboardFocus(c);ui->SetAllControlsDirty();};
@@ -128,8 +141,14 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
     g->AttachControl(new ITextControl(IRECT(12,770,1188,796),patchMessage_.c_str(),white),patchTag);
     auto attach=[&](IControl* c,int page,int tag=kNoTag){g->AttachControl(c,tag,groups[page]);if(page)c->Hide(true);};
     auto panel=[&](int page,IRECT r,bool dark){attach(new Panel(r,dark?ink:paper),page);};
+    // The active underline belongs to its page, so visibility follows keyboard and mouse changes.
+    for(int page=0;page<5;++page){const float x=20.f+page*118.f;panel(page,IRECT(x,211,x+110,214),false);}
     auto label=[&](int page,IRECT r,const char* name,bool dark=false){auto* c=new ITextControl(r,name,dark?sectionWhite:section);c->SetIgnoreMouse(true);attach(c,page);};
-    auto knob=[&](int page,IRECT r,int id,const char* name,bool dark=false){attach(new MetalKnob(r,id,name,dark?darkStyle:lightStyle),page);};
+    auto knob=[&](int page,IRECT r,int id,const char* name,bool dark=false){
+      auto style=(dark?darkStyle:lightStyle).WithValueText(IText(r.W()<80.f?10.f:11.f,paper,"RaraUI"))
+        .WithLabelText(IText(11.f,dark?paper:ink,boldFont));
+      attach(new MetalKnob(r,id,name,style),page);
+    };
     auto toggle=[&](int page,IRECT r,int id,const char* name,bool dark=false){attach(new IVToggleControl(r,id,name,dark?darkStyle:lightStyle),page);};
     auto button=[&](int page,IRECT r,const char* name,IActionFunction cb,bool dark=false){attach(new IVButtonControl(r,cb,name,dark?darkStyle:lightStyle),page);};
     panel(0,IRECT(0,218,460,765),false);panel(0,IRECT(460,218,830,765),true);panel(0,IRECT(830,218,1200,765),false);
@@ -155,9 +174,10 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
     knob(0,IRECT(488,385,641,501),rara::pDensity,"DENSITY",true);knob(0,IRECT(649,385,802,501),rara::pSpray,"SPRAY",true);
     const int miniIds[]{rara::pGrainPitch,rara::pSpeed,rara::pShape,rara::pSpread,rara::pRandom};const char* miniNames[]{"PITCH","SPEED","SHAPE","SPREAD","RANDOM"};
     for(int n=0;n<5;++n){float x=472.f+n*70.f;knob(0,IRECT(x,505,x+68,579),miniIds[n],miniNames[n],true);}
-    toggle(0,IRECT(488,584,640,617),rara::pFreeze,"FREEZE",true);
-    label(0,IRECT(480,620,810,645),"/ BLEND",true);
-    knob(0,IRECT(548,643,742,762),rara::pMix,"SAMPLER / GRANULAR",true);
+    toggle(0,IRECT(569,584,721,617),rara::pFreeze,"FREEZE",true);
+    panel(0,IRECT(499,622,791,623),false);
+    label(0,IRECT(480,627,566,653),"/ BLEND",true);
+    knob(0,IRECT(526,634,764,762),rara::pMix,"SAMPLER / GRANULAR",true);
     struct Quick{const char* name;int enable;std::array<int,3> ids;std::array<const char*,3> names;};
     const Quick quick[]{
       {"CORROSION",rara::pCorrOn,{rara::pCorrMidDrive,rara::pCorrMidTone,rara::pCorrMidMix},{"DRIVE","TONE","MIX"}},
@@ -167,7 +187,9 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
       {"DELAY",rara::pDelayOn,{rara::pDelayTime,rara::pDelayFeedback,rara::pDelayMix},{"TIME","FB","MIX"}},
       {"REVERB",rara::pReverbOn,{rara::pReverbDecay,rara::pReverbDamp,rara::pReverbMix},{"DECAY","DAMP","MIX"}}
     };
-    for(int n=0;n<6;++n){float y=225.f+n*89.f;toggle(0,IRECT(844,y+9,953,y+42),quick[n].enable,quick[n].name);
+    for(int n=0;n<6;++n){float y=225.f+n*89.f;
+      if(n)panel(0,IRECT(846,y-4,1185,y-3),true);
+      toggle(0,IRECT(844,y+20,953,y+62),quick[n].enable,quick[n].name);
       for(int k=0;k<3;++k){float x=956.f+k*78.f;knob(0,IRECT(x,y,x+76,y+83),quick[n].ids[k],quick[n].names[k]);}}
     for(int page=1;page<=4;++page)panel(page,IRECT(0,218,1200,765),false);
     auto fxRow=[&](int page,int row,const char* name,int on,std::initializer_list<int> ids){float y=222.f+row*90.f;

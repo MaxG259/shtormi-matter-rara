@@ -1,5 +1,23 @@
 # MAT-016 — private 1.0 review candidate
 
+## 2026-12-29 regression candidate
+
+Based on 16ce66a. Independent source review and correction covered the sampler, modulation routing, input validation, native editor and tests. Release x64, CTest 10/10, pluginval strictness 5 and 10, and 100 native load/unload cycles passed. The private candidate uses the owner-supplied artwork. Public source builds retain a procedural header by default. The private artwork and binary are excluded from Git.
+
+The editor opened at 1200×800. The native test host loaded a generated 440 Hz WAV through file drop, displayed MIDI 69 and captured all five views. Content scale requests were accepted, with the logical size unchanged. A separate 60-second 96 kHz stereo WAV produced a 46,081,068-byte host state. A second native instance restored it byte-for-byte with the source offline and rejected a corrupted copy without mutation. Physical DPI, keyboard-only use, a 30-minute FL Studio session, subjective listening and clean-machine acceptance remain open. Direct IAudioProcessor reports 24 samples while pluginval initially displays 0. Check FL PDC with an impulse.
+
+Performance remains **FAIL**. Same 48 kHz, 128 frames, 16 voices, 256 grain cap and 225,000 measured blocks per profile. No counted allocations or frees. All missed deadlines count.
+
+| Workload | p99 µs | p99.9 µs | max µs | misses |
+| --- | ---: | ---: | ---: | ---: |
+| MVP | 347.1 | 542.1 | 6380.9 | 1 |
+| Full, shared LFO | 516.7 | 819.7 | 4567.9 | 1 |
+| Full, velocity/Env 2/CC1/LFO | 912.8 | 1479.3 | 65382.8 | 78 |
+
+The first two late blocks consumed 1.89× and 1.35× median thread cycles respectively. Their wall times are consistent with interruptions to execution. Identifying a specific scheduler, driver or hardware cause requires correlated tracing. Thread cycle counts do not measure uninterrupted wall time. Neither short measurements nor lower percentiles waive the zero-miss criterion.
+
+## Historical checkpoint of 2026-12-27
+
 2026-12-27. Base 048f553b808b0f191d8ddd5fcbdf8196ef103820, branch SHTORMI-VST. **Implementation candidate only, not a released or accepted product.** No Git commit/push or installation. Final Windows x64 VST3: 1314816 bytes, SHA256 723DC38464DD534CC7A892E48D12763D0E404266EE52ED474C62064DB84087B1. Evidence is in the local review packet; no VST3 binary is in Git.
 
 ## Implemented since MAT-008

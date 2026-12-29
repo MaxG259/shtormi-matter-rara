@@ -19,6 +19,9 @@ Asset makeTone(unsigned rate=44100,unsigned ch=2){
 }
 template<class T>int crossings(const T& x,int n){int count=0;for(int i=1;i<n;++i)if(x[i-1]<0&&x[i]>=0)++count;return count;}
 int main(){
+  CHECK(wrapCursor(-1e-14,0.,96000.)<96000.);
+  CHECK(wrapCursor(-.5,0.,96000.)==95999.5);
+  CHECK(wrapCursor(10.,2.,10.)==2.);
   auto a=makeTone();PlaybackView view{a,0,a->frames,69.,1};
   SamplerCore core,second;Params p=defaults();p[pAttack]=p[pDecay]=p[pRelease]=0;p[pSustain]=100;p[pGain]=100;
   CHECK(std::abs(ratioFor(44100.,48000.,81,69.,0.)-1.8375)<1e-12);

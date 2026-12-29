@@ -22,7 +22,27 @@ int main(){
   auto p=defaults();Corrosion c;c.reset(48000,p);auto a=allocs.load(),d=frees.load();
   for(int n=0;n<100;++n){Stereo x{n==0?.25:0.,n==0?-.5:0.};auto y=c.process(x,p);CHECK(y.l==(n==corrosionLatency?.25:0.)&&y.r==(n==corrosionLatency?-.5:0.));}
   CHECK(allocs.load()==a&&frees.load()==d);
-  p[pCorrOn]=1;p[pCorrMidDrive]=24;p[pCorrSideDrive]=0;p[pCorrComp]=0;
+  // Enabled oversampling paths must retain the rack's fixed 24-sample peak latency.
+  for(int mode=0;mode<=2;++mode){
+    p=defaults();p[pCorrOn]=1;p[pCorrOS]=mode;Corrosion active;active.reset(48000,p);
+    for(int n=0;n<24000;++n)active.process({},p); // settle the wet ramp before measuring
+    std::array<double,96> response{};
+    for(int n=0;n<int(response.size());++n)response[n]=active.process({n==0?1.:0.,0.},p).l;
+    const auto peak=std::size_t(std::max_element(response.begin(),response.end(),[](double x,double y){return std::abs(x)<std::abs(y);})-response.begin());
+    CHECK(peak==corrosionLatency&&std::abs(response[peak])>.1);
+  }
+  // Switching oversampling fades through delayed dry, then the new path settles at the same latency.
+  p=defaults();p[pCorrOn]=1;p[pCorrMidDrive]=24;p[pCorrComp]=0;p[pCorrOS]=0;Corrosion transitioning;transitioning.reset(48000,p);
+  double previous=0.;for(int n=0;n<24000;++n)previous=transitioning.process({.2,0.},p).l;
+  p[pCorrOS]=2;transitioning.begin(p);double largestStep=0.;
+  for(int n=0;n<1200;++n){auto y=transitioning.process({.2,0.},p);CHECK(std::isfinite(y.l));largestStep=std::max(largestStep,std::abs(y.l-previous));previous=y.l;}
+  CHECK(largestStep<.02);
+  for(int n=0;n<24000;++n)transitioning.process({},p);
+  std::array<double,96> switchedResponse{};
+  for(int n=0;n<int(switchedResponse.size());++n)switchedResponse[n]=transitioning.process({n==0?1.:0.,0.},p).l;
+  const auto switchedPeak=std::size_t(std::max_element(switchedResponse.begin(),switchedResponse.end(),[](double x,double y){return std::abs(x)<std::abs(y);})-switchedResponse.begin());
+  CHECK(switchedPeak==corrosionLatency&&std::abs(switchedResponse[switchedPeak])>.1);
+  p=defaults();p[pCorrOn]=1;p[pCorrMidDrive]=24;p[pCorrSideDrive]=0;p[pCorrComp]=0;
   c.reset(48000,p);double monoPeak=0.,sidePeak=0.;
   for(int i=0;i<4800;++i){auto s=.2*std::sin(2*std::numbers::pi*440*i/48000.);auto y=c.process({s,s},p);monoPeak=std::max(monoPeak,std::abs(y.l));CHECK(y.l==y.r);}
   c.reset(48000,p);for(int i=0;i<4800;++i){auto s=.2*std::sin(2*std::numbers::pi*440*i/48000.);auto y=c.process({s,-s},p);sidePeak=std::max(sidePeak,std::abs(y.l));CHECK(std::abs(y.l+y.r)<1e-10);}

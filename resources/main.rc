@@ -1,2 +1,6 @@
 #define RARA_LOGO_FN "shtormi-logo.png"
 RARA_LOGO_FN PNG RARA_LOGO_FN
+#ifdef RARA_PRIVATE_HERO
+#define RARA_HERO_FN "rara-hero.png"
+RARA_HERO_FN PNG RARA_HERO_FN
+#endif

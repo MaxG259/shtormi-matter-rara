@@ -32,7 +32,8 @@ struct ModEnvelope {
 };
 class ModMatrix {
   struct Route{ModSource source=ModSource::off;ModTarget target=ModTarget::tune;double depth=0.;};
-  std::array<Route,modRouteCount> routes_{};std::size_t count_=0;bool perVoice_=false;
+  std::array<Route,modRouteCount> routes_{};std::size_t count_=0;std::array<bool,modTargets> local_{};
+  std::size_t globalCount_=0;ModAmounts shared_{};
   std::array<double,4> macros_{};double phase1_=0.,phase2_=0.,step1_=0.,step2_=0.,lfo1_=0.,lfo2_=0.;
   int shape1_=0,shape2_=0;
   static double wave(double phase,int shape)noexcept{
@@ -44,26 +45,43 @@ class ModMatrix {
 public:
   void reset()noexcept{phase1_=phase2_=lfo1_=lfo2_=0.;}
   void begin(const Params& p,double rate)noexcept{
-    count_=0;perVoice_=false;
+    count_=globalCount_=0;local_.fill(false);shared_={};
     for(int n=0;n<modRouteCount;++n){
       const auto s=int(p[routeSource(n)]),t=int(p[routeTarget(n)]);const auto d=p[routeDepth(n)]/100.;
       if(s>0&&s<int(ModSource::count)&&t>=0&&t<int(ModTarget::count)&&d!=0.)
-        {routes_[count_++]={ModSource(s),ModTarget(t),d};perVoice_|=s==int(ModSource::env2)||s==int(ModSource::velocity)||s==int(ModSource::wheel);}
+      {
+        const auto source=ModSource(s);
+        const bool local=source==ModSource::env2||source==ModSource::velocity||source==ModSource::wheel;
+        // Partition once per block. Only the suffix depends on voice state.
+        if(local)local_[t]=true;
+        else {
+          for(auto i=count_;i>globalCount_;--i)routes_[i]=routes_[i-1];
+        }
+        routes_[local?count_:globalCount_++]={source,ModTarget(t),d};
+        ++count_;
+      }
     }
     for(unsigned n=0;n<4;++n)macros_[n]=p[pMacro1+n]/100.;
     step1_=p[pLfo1Rate]/rate;step2_=p[pLfo2Rate]/rate;shape1_=int(p[pLfo1Shape]);shape2_=int(p[pLfo2Shape]);
   }
   bool active()const noexcept{return count_!=0;}
-  bool perVoice()const noexcept{return perVoice_;}
+  bool perVoice()const noexcept{return globalCount_<count_;}
+  bool perVoice(ModTarget target)const noexcept{return local_[std::size_t(target)];}
+  const ModAmounts& shared()const noexcept{return shared_;}
   void next()noexcept{
     // Keep phase moving even with matrix disabled; don't calculate waveforms unless routed.
-    if(count_){lfo1_=wave(phase1_,shape1_);lfo2_=wave(phase2_,shape2_);}
+    if(globalCount_){lfo1_=wave(phase1_,shape1_);lfo2_=wave(phase2_,shape2_);
+      shared_=apply({},0,globalCount_,0.,0.,0.);
+    }
     advance(phase1_,step1_);advance(phase2_,step2_);
   }
   ModAmounts evaluate(double env,double velocity,double wheel)const noexcept{
-    ModAmounts out;
+    return apply(shared_,globalCount_,count_,env,velocity,wheel);
+  }
+private:
+  ModAmounts apply(ModAmounts out,std::size_t first,std::size_t end,double env,double velocity,double wheel)const noexcept{
     const std::array<double,int(ModSource::count)> sources{0.,env,lfo1_,lfo2_,velocity,wheel,macros_[0],macros_[1],macros_[2],macros_[3]};
-    for(std::size_t n=0;n<count_;++n)out.values[std::size_t(routes_[n].target)]+=sources[std::size_t(routes_[n].source)]*routes_[n].depth;
+    for(std::size_t n=first;n<end;++n)out.values[std::size_t(routes_[n].target)]+=sources[std::size_t(routes_[n].source)]*routes_[n].depth;
     return out;
   }
 };
