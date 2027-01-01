@@ -26,6 +26,25 @@ int main(){
   SamplerCore core,second;Params p=defaults();p[pAttack]=p[pDecay]=p[pRelease]=0;p[pSustain]=100;p[pGain]=100;
   CHECK(std::abs(ratioFor(44100.,48000.,81,69.,0.)-1.8375)<1e-12);
   std::array<double,8192> l{},r{},other{},otherR{};double* outputs[]{l.data(),r.data()},*out2[]{other.data(),otherR.data()};
+  // Compare batched grains against one-frame rendering across MIDI and trim boundaries.
+  for(unsigned channels:{1u,2u})for(unsigned length:{1u,13u,4096u})for(int reverse:{0,1}){
+    auto source=makeTone(48000,channels);
+    PlaybackView region{source,11,11+length,69.,2};
+    auto q=p;q[pMix]=100.;q[pReverse]=reverse;q[pLoop]=1.;q[pDensity]=80.;
+    q[pGrSpacing]=25.;q[pSize]=10.;q[pGrAttack]=17.;q[pGrHold]=40.;q[pRelease]=1.;
+    core.reset(48000.,q);second.reset(48000.,q);
+    const MidiEvent events[]={{0,0,69,120,MidiKind::noteOn},{13,0,76,100,MidiKind::noteOn},
+      {517,0,69,0,MidiKind::noteOff},{733,0,76,0,MidiKind::allOff},{734,0,57,127,MidiKind::noteOn}};
+    for(auto e:events)core.queue(e);
+    core.render(outputs,2,1024,&region,q);
+    for(int f=0;f<1024;++f){
+      for(auto e:events)if(e.offset==f){e.offset=0;second.queue(e);}
+      double* single[]{other.data()+f,otherR.data()+f};
+      second.render(single,2,1,&region,q);
+      CHECK(std::abs(l[f]-other[f])<1e-10&&std::abs(r[f]-otherR[f])<1e-10);
+    }
+    CHECK(core.grainsActive()==second.grainsActive());
+  }
   core.reset(48000.,p);core.queue({32,0,69,127,MidiKind::noteOn});
   auto an=allocs.load(),fn=frees.load();core.render(outputs,2,8192,&view,p);
   CHECK(allocs.load()==an&&frees.load()==fn);CHECK(core.active()==1);
@@ -41,6 +60,16 @@ int main(){
   core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.render(outputs,2,1024,&shortView,p);
   CHECK(std::all_of(l.begin()+500,l.begin()+1024,[](double v){return std::abs(v)<1e-10;}));
   core.render(outputs,2,128,&view,p);CHECK(core.active()==0);
+  // Time multiplier forces the independent transport and scales one-shot duration.
+  p[pAttack]=p[pDecay]=p[pRelease]=0.;p[pSustain]=100.;p[pGain]=100.;p[pMix]=0.;
+  p[pTimeMult]=2.;core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});
+  core.render(outputs,2,8192,&view,p);
+  CHECK(crossings(l,8192)>=74&&crossings(l,8192)<=75);
+  p[pTimeMult]=2.;core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});
+  core.render(outputs,2,600,&shortView,p);CHECK(std::any_of(l.begin()+500,l.begin()+600,[](double v){return std::abs(v)>.001;}));
+  p[pTimeMult]=1.;core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.render(outputs,2,600,&shortView,p);
+  CHECK(std::all_of(l.begin()+500,l.begin()+600,[](double v){return std::abs(v)<1e-8;}));
+  p[pTimeMult]=1.;
   // Deliberately discontinuous endpoints: crossfade should avoid a large seam.
   auto ramp=std::make_shared<SampleAsset>();ramp->rate=48000;ramp->channels=1;ramp->frames=400;ramp->samples.resize(400);
   for(unsigned i=0;i<400;++i)ramp->samples[i]=float(-.7+1.4*i/399.);
@@ -61,6 +90,25 @@ int main(){
   CHECK(l==other&&r==otherR&&core.grainsActive()>0&&std::any_of(l.begin()+200,l.end(),[](double v){return std::abs(v)>.001;}));
   const auto frozen=core.scan(0);core.render(outputs,2,128,&view,p);CHECK(core.scan(0)==frozen);
   p[pFreeze]=0;p[pReverse]=1;core.render(outputs,2,128,&view,p);CHECK(core.scan(0)<frozen);
+  // Time multiplier and wave spacing scale granular scan while preserving grain pitch.
+  p[pPosition]=0.;p[pReverse]=0;p[pTimeMult]=2.;p[pWaveSpacing]=50.;p[pFreeze]=0;
+  core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.render(outputs,2,128,&view,p);
+  const auto slowScan=core.scan(0);CHECK(slowScan>view.trimStart&&slowScan-view.trimStart<32.);
+  // Key-to mode 1 selects the requested sample position across MIDI 60..84.
+  p[pFreeze]=1.;p[pTimeMult]=1.;p[pGrKey]=1.;p[pPosition]=0.;core.reset(48000.,p);core.queue({0,0,84,127,MidiKind::noteOn});
+  core.render(outputs,2,1,&view,p);CHECK(core.scan(0)==view.trimEnd-1);
+  auto regionAsset=std::make_shared<SampleAsset>(*view.asset);regionAsset->regions={0,regionAsset->rate/2,regionAsset->rate};
+  PlaybackView regionView{regionAsset,0,regionAsset->frames,69.,view.epoch+1};p[pGrKey]=2.;
+  core.reset(48000.,p);core.queue({0,0,61,127,MidiKind::noteOn});core.render(outputs,2,1,&regionView,p);
+  CHECK(core.scan(0)==regionAsset->rate/2);
+  p[pGrKey]=0.;
+  // Grain spacing lengthens the spawn interval without changing grain size.
+  p[pMix]=100.;p[pDensity]=40.;p[pSize]=250.;p[pFreeze]=1.;p[pGrSpacing]=100.;
+  core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.render(outputs,2,4800,&view,p);
+  const auto normalSpacing=core.grainsActive();
+  p[pGrSpacing]=200.;core.reset(48000.,p);core.queue({0,0,69,127,MidiKind::noteOn});core.render(outputs,2,4800,&view,p);
+  CHECK(core.grainsActive()<normalSpacing);
+  p[pGrSpacing]=100.;
   // Both engines run; endpoint switches smooth (no reset) and output finite.
   p[pReverse]=0;p[pMix]=0;core.render(outputs,2,1024,&view,p);CHECK(core.active()==1);CHECK(std::all_of(l.begin(),l.begin()+1024,[](double v){return std::isfinite(v)&&std::abs(v)<=1.;}));
   p[pMix]=50;core.render(outputs,2,1024,&view,p);CHECK(core.active()==1);

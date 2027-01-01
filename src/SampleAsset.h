@@ -14,13 +14,15 @@
 #include <vector>
 
 namespace rara {
-inline constexpr std::size_t sourceCap=64u*1024u*1024u, decodedCap=48u*1024u*1024u;
-inline constexpr std::uint32_t secondsCap=60;
+inline constexpr std::size_t sourceCap=1024u*1024u*1024u, decodedCap=480u*1024u*1024u;
+inline constexpr std::uint32_t secondsCap=600;
 inline constexpr std::size_t waveformBins=192;
+inline constexpr std::size_t maxSampleMarkers=1024;
 struct SampleAsset {
   std::uint32_t rate=0, channels=0, frames=0;
   std::vector<float> samples; // interleaved, immutable after publication
   std::array<float,waveformBins> peaks{};
+  std::vector<std::uint32_t> transients, regions;
 };
 using Asset=std::shared_ptr<const SampleAsset>;
 inline bool validShape(std::uint32_t rate,std::uint32_t ch,std::uint32_t frames) noexcept {
@@ -32,13 +34,39 @@ inline bool validAsset(const SampleAsset& a) noexcept {
   return validShape(a.rate,a.channels,a.frames) && a.samples.size()==std::size_t(a.frames)*a.channels &&
     std::all_of(a.samples.begin(),a.samples.end(),[](float v){return std::isfinite(v);});
 }
-inline void buildWaveform(SampleAsset& a) noexcept {
+inline void buildWaveform(SampleAsset& a) {
   a.peaks.fill(0);
+  a.transients.clear();
+  const auto window=std::max<std::uint32_t>(1,a.rate/200); // 5 ms attack envelope
   for(std::size_t f=0;f<a.frames;++f) {
     auto bin=f*waveformBins/a.frames;
+    float level=0.f;
     for(std::uint32_t c=0;c<a.channels;++c)
-      a.peaks[bin]=std::max(a.peaks[bin],std::min(1.f,std::abs(a.samples[f*a.channels+c])));
+      level=std::max(level,std::abs(a.samples[f*a.channels+c]));
+    a.peaks[bin]=std::max(a.peaks[bin],std::min(1.f,level));
   }
+  float previous=0.f;
+  for(std::uint32_t first=0;first<a.frames && a.transients.size()<maxSampleMarkers;first+=window) {
+    const auto last=std::min<std::uint32_t>(a.frames,first+window);
+    float peak=0.f;
+    for(auto f=first;f<last;++f)
+      for(std::uint32_t c=0;c<a.channels;++c)peak=std::max(peak,std::abs(a.samples[std::size_t(f)*a.channels+c]));
+    if(peak>=.015f && (previous<.008f || peak>previous*2.5f))a.transients.push_back(first);
+    previous=peak;
+  }
+}
+inline double snapGrainStart(const SampleAsset& a,double position,std::uint32_t start,std::uint32_t end,
+                             int mode,double holdMs) noexcept {
+  if((mode!=1&&mode!=2)||!std::isfinite(position)||!std::isfinite(holdMs)||holdMs<0.||!a.rate)return position;
+  start=std::min(start,a.frames);end=std::min(end,a.frames);
+  if(start>=end)return position;
+  const auto& markers=mode==1?a.regions:a.transients;
+  auto it=std::upper_bound(markers.begin(),markers.end(),position,
+    [](double value,std::uint32_t marker){return value<double(marker);});
+  if(it==markers.begin())return position;
+  const auto marker=*--it;
+  if(marker<start||marker>=end)return position;
+  return position-double(marker)<=double(a.rate)*holdMs*.001 ? double(marker):position;
 }
 enum class DecodeError { none, io, malformed, unsupported, limit, nonfinite };
 struct DecodeResult { Asset asset; DecodeError error=DecodeError::malformed; };
@@ -69,8 +97,8 @@ inline DecodeResult decodeAudio(std::span<const std::uint8_t> b) {
   if(!wav&&!aiff)return fail(DecodeError::unsupported);
   const auto container=number(b,4,4,aiff);
   if(container+8!=b.size())return fail(DecodeError::malformed);
-  Bytes fmt{},data{};
-  bool seenFormat=false,seenData=false;
+  Bytes fmt{},data{},cue{};
+  bool seenFormat=false,seenData=false,seenCue=false;
   for(std::size_t p=12;p<b.size();) {
     if(b.size()-p<8)return fail(DecodeError::malformed);
     auto n=number(b,p+4,4,aiff);
@@ -78,6 +106,7 @@ inline DecodeResult decodeAudio(std::span<const std::uint8_t> b) {
     auto chunk=b.subspan(p+8,std::size_t(n));
     if(four(b,p,wav?"fmt ":"COMM")) { if(seenFormat)return fail(DecodeError::malformed);fmt=chunk;seenFormat=true; }
     if(four(b,p,wav?"data":"SSND")) { if(seenData)return fail(DecodeError::malformed);data=chunk;seenData=true; }
+    if(wav&&four(b,p,"cue ")) { if(seenCue)return fail(DecodeError::malformed);cue=chunk;seenCue=true; }
     p+=8+std::size_t(n+(n&1));
   }
   if(!seenFormat||!seenData)return fail(DecodeError::malformed);
@@ -122,6 +151,20 @@ inline DecodeResult decodeAudio(std::span<const std::uint8_t> b) {
   if(!validShape(rate,channels,frames))return fail(DecodeError::limit);
   auto a=std::make_shared<SampleAsset>();
   a->rate=rate;a->channels=channels;a->frames=frames;a->samples.resize(std::size_t(frames)*channels);
+  if(seenCue) {
+    if(cue.size()<4)return fail(DecodeError::malformed);
+    const auto count=number(cue,0,4,false);
+    if(count>maxSampleMarkers||count>(cue.size()-4)/24||4+count*24!=cue.size())return fail(DecodeError::malformed);
+    a->regions.reserve(std::size_t(count));
+    for(std::size_t i=0;i<count;++i) {
+      const auto p=4+i*24;
+      if(!four(cue,p+8,"data"))continue;
+      const auto frame=number(cue,p+20,4,false);
+      if(frame<frames)a->regions.push_back(std::uint32_t(frame));
+    }
+    std::sort(a->regions.begin(),a->regions.end());
+    a->regions.erase(std::unique(a->regions.begin(),a->regions.end()),a->regions.end());
+  }
   const unsigned bytes=bits/8;
   for(std::size_t i=0;i<a->samples.size();++i) {
     auto raw=number(data,i*bytes,bytes,be); double v=0;

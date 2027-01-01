@@ -37,8 +37,8 @@ bool createMp3(const std::filesystem::path& out,unsigned rate,unsigned channels,
 }
 int main(int argc,char** argv){
   CHECK(argc==2);auto root=std::filesystem::path(argv[1]);CHECK(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)));CHECK(SUCCEEDED(MFStartup(MF_VERSION)));
-  auto mono=root/"RARA-QA-A4-mono.mp3",stereo=root/"RARA-QA-A4-stereo.mp3",over=root/"RARA-QA-61s.mp3";
-  CHECK(createMp3(mono,44100,1,1));CHECK(createMp3(stereo,48000,2,2));CHECK(createMp3(over,44100,1,61));MFShutdown();CoUninitialize();
+  auto mono=root/"RARA-QA-A4-mono.mp3",stereo=root/"RARA-QA-A4-stereo.mp3",overMinute=root/"RARA-QA-61s.mp3",overCap=root/"RARA-QA-601s.mp3";
+  CHECK(createMp3(mono,44100,1,1));CHECK(createMp3(stereo,48000,2,2));CHECK(createMp3(overMinute,44100,1,61));CHECK(createMp3(overCap,44100,1,601));MFShutdown();CoUninitialize();
   for(auto p:{mono,stereo}){
     auto d=rara::decodeFile(p);if(!d.asset)std::cerr<<"decode error "<<int(d.error)<<" "<<p.string()<<"\n";
     CHECK(d.asset);CHECK(d.asset->frames>40000);CHECK(d.asset->samples.size()==std::size_t(d.asset->frames)*d.asset->channels);
@@ -46,10 +46,11 @@ int main(int argc,char** argv){
     auto snapshot=rara::AssetSnapshot{d.asset,rara::ImportStatus::ready,rara::DecodeError::none,0,0,d.asset->frames};
     auto state=rara::encodeSampleState(20.,false,snapshot);auto recovered=rara::decodeSampleState(state);CHECK(recovered&&recovered->asset->samples==d.asset->samples);
   }
-  CHECK(!rara::decodeFile(over).asset);
+  auto pastMinute=rara::decodeFile(overMinute);CHECK(pastMinute.asset&&pastMinute.asset->frames>44100*60);
+  CHECK(!rara::decodeFile(overCap).asset);
   std::ifstream in(stereo,std::ios::binary|std::ios::ate);auto length=in.tellg();CHECK(length>100);
   std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));in.seekg(0);in.read(reinterpret_cast<char*>(bytes.data()),length);in.close();
   CHECK(rara::decodeMp3(bytes).asset);bytes.pop_back();CHECK(!rara::decodeMp3(bytes).asset);
   std::vector<std::uint8_t> junk(1024,0xff);CHECK(!rara::decodeMp3(junk).asset);
-  std::cout<<"PASS native Windows MP3 encode/decode authored mono 44.1k stereo 48k; A4 pitch, embedded state, 61s rejected, truncated/random rejected\n";
+  std::cout<<"PASS native Windows MP3 encode/decode authored mono 44.1k stereo 48k; A4 pitch, embedded state, 61s accepted, 601s rejected, truncated/random rejected\n";
 }

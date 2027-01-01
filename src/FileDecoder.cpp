@@ -161,8 +161,9 @@ static DecodeResult decodeCompressed(std::span<const std::uint8_t> bytes,const C
   const bool checkDigest=flac&&std::any_of(flac->md5.begin(),flac->md5.end(),[](auto n){return n!=0;});
   if(checkDigest&&!digest.begin())return fail(DecodeError::unsupported);
   bool ended=false;unsigned empty=0;
-  // Every iteration either progresses by samples or spends a limited no-progress budget.
-  for(std::size_t n=0;n<20000&&!ended;++n){
+  // Decoded frames and consecutive no-progress reads bound the loop independently
+  // of codec packet size, including long files made of small FLAC blocks.
+  while(!ended){
     DWORD flags=0;ComPtr<IMFSample> sample;
     if(FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM,0,nullptr,&flags,nullptr,&sample))||
        (flags&MF_SOURCE_READERF_ERROR))return fail(DecodeError::malformed);
@@ -185,7 +186,6 @@ static DecodeResult decodeCompressed(std::span<const std::uint8_t> bytes,const C
     if(empty>128)return fail(DecodeError::malformed);
     ended=(flags&MF_SOURCE_READERF_ENDOFSTREAM)!=0;
   }
-  if(!ended)return fail(DecodeError::limit);
   a->frames=std::uint32_t(a->samples.size()/a->channels);
   if(flac&&((shape->frames&&a->frames!=shape->frames)||(checkDigest&&!digest.match(flac->md5))))return fail(DecodeError::malformed);
   if(!validAsset(*a))return fail(DecodeError::malformed);

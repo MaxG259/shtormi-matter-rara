@@ -43,11 +43,17 @@ int main(int argc,char** argv){
   auto floatW=wave(2,48000,1,32,3);putLE(floatW,44,0x7fc00000,4);CHECK(decodeAudio(floatW).error==DecodeError::nonfinite);
   CHECK(!decodeAudio(std::span(w).first(w.size()-1)).asset);
   auto bad=w;putLE(bad,40,0xffffffff,4);CHECK(!decodeAudio(bad).asset);
-  CHECK(!decodeAudio(wave(4,99999)).asset);CHECK(!decodeAudio(wave(0)).asset);CHECK(!decodeAudio(wave(44100*60+1)).asset);
-  auto big=wave(96000*60,96000,2,16);auto max=decodeAudio(big);CHECK(max.asset&&max.asset->samples.size()==11520000);
-  AssetSnapshot s{max.asset,ImportStatus::ready,DecodeError::none,1,10,5760000};
-  auto state=encodeSampleState(37.5,true,s);CHECK(state.size()<sampleStateCap);
-  auto round=decodeSampleState(state);CHECK(round&&round->gain==37.5&&round->bypass&&round->trimStart==10&&round->asset->samples==max.asset->samples);
+  CHECK(!decodeAudio(wave(4,99999)).asset);CHECK(!decodeAudio(wave(0)).asset);CHECK(!decodeAudio(wave(44100*600+1)).asset);
+  CHECK(validShape(96000,2,96000*600));CHECK(!validShape(96000,2,96000*600+1));
+  static_assert(sourceCap>=44u+std::size_t(96000)*2*600*8);
+  auto testRoot=std::filesystem::path(argc>1?argv[1]:".");auto maxFile=testRoot/"RARA-QA-max-600s.wav";
+  auto big=wave(96000*600,96000,2,16);
+  {std::ofstream out(maxFile,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<const char*>(big.data()),std::streamsize(big.size()));CHECK(out.good());}
+  auto max=decodeFile(maxFile);CHECK(max.asset&&max.asset->samples.size()==std::size_t(96000)*2*600);
+  big.clear();big.shrink_to_fit();
+  std::filesystem::remove(maxFile);CHECK(!std::filesystem::exists(maxFile));
+  AssetSnapshot s{max.asset,ImportStatus::ready,DecodeError::none,0,0,max.asset->frames};
+  auto state=encodeSampleState(37.5,true,s);CHECK(!state.empty()&&state.size()<sampleStateCap);
   state[50]^=1;CHECK(!decodeSampleState(state));state[50]^=1;
   CHECK(!decodeSampleState(std::span(state).first(state.size()-1)));
   auto legacy=decodeSampleState(encodeHost(24.,true));CHECK(legacy&&legacy->gain==24.&&legacy->bypass&&!legacy->asset);
@@ -55,6 +61,16 @@ int main(int argc,char** argv){
   auto read=[&](std::span<const std::uint8_t> in){return readSampleHost([in,pos=std::size_t{0}](std::uint8_t* out,int n)mutable{auto k=std::min({in.size()-pos,std::size_t(n),std::size_t(7)});std::copy_n(in.data()+pos,k,out);pos+=k;return int(k);});};
   CHECK(read(small)->trimStart==1);CHECK(!read(std::span(small).first(small.size()-1)));small.push_back(1);CHECK(!read(small));small.pop_back();
   auto oversize=small;putLE(oversize,8,sampleStateCap+1,4);CHECK(!read(oversize));
+  // Exercise the maximum embedded sample through short host stream writes and reads.
+  auto maxState=std::move(state);
+  auto hostFile=testRoot/"RARA-QA-max-state.rasa";
+  std::ofstream hostOut(hostFile,std::ios::binary|std::ios::trunc);CHECK(hostOut.good());
+  CHECK(writeSampleHost(std::move(maxState),[&](const std::uint8_t* data,int n){auto chunk=std::min(n,64*1024);hostOut.write(reinterpret_cast<const char*>(data),chunk);return hostOut.good()?chunk:0;}));
+  hostOut.close();CHECK(hostOut.good());max.asset.reset();s.asset.reset();
+  std::ifstream hostIn(hostFile,std::ios::binary);CHECK(hostIn.good());
+  auto maxRound=readSampleHost([&](std::uint8_t* data,int n){auto chunk=std::min(n,64*1024);hostIn.read(reinterpret_cast<char*>(data),chunk);return int(hostIn.gcount());});
+  CHECK(maxRound&&maxRound->asset&&maxRound->asset->frames==96000*600&&maxRound->trimStart==0&&maxRound->trimEnd==maxRound->asset->frames&&maxRound->bypass);
+  CHECK(maxRound->asset->samples.front()==0.f&&maxRound->asset->samples.back()==0.f);hostIn.close();std::filesystem::remove(hostFile);
   // Deliberately stall first decode, queue the next request, keep old until valid publication.
   std::mutex mutex;std::condition_variable cv;bool entered=false,release=false;
   AssetService service([&](const std::filesystem::path& path) {
@@ -83,10 +99,10 @@ int main(int argc,char** argv){
   std::this_thread::sleep_for(std::chrono::milliseconds(20));CHECK(late.snapshot().asset==b.asset&&late.snapshot().trimStart==1);
   // Real file-backed import, then restore from embedded state after source deletion.
   if(argc>1) {
-    auto root=std::filesystem::path(argv[1]);auto file=root/"mat003-test-owned.wav";
-    {std::ofstream out(file,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<const char*>(big.data()),big.size());CHECK(out.good());}
-    auto loaded=decodeFile(file);CHECK(loaded.asset&&loaded.asset->frames==5760000);auto saved=encodeSampleState(33.,false,AssetSnapshot{loaded.asset,ImportStatus::ready,DecodeError::none,0,0,loaded.asset->frames});
+    auto file=testRoot/"mat003-test-owned.wav";
+    {std::ofstream out(file,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<const char*>(w.data()),w.size());CHECK(out.good());}
+    auto loaded=decodeFile(file);CHECK(loaded.asset&&loaded.asset->frames==4);auto saved=encodeSampleState(33.,false,AssetSnapshot{loaded.asset,ImportStatus::ready,DecodeError::none,0,0,loaded.asset->frames});
     std::filesystem::remove(file);CHECK(!std::filesystem::exists(file));auto restored=decodeSampleState(saved);CHECK(restored&&restored->asset->samples==loaded.asset->samples);
   }
-  std::cout<<"PASS bounded WAV/AIFF PCM/float, malformed/oversize, 60s embedded roundtrip, legacy, stream bounds, race, trim, instance isolation and source deletion\n";
+  std::cout<<"PASS bounded WAV/AIFF PCM/float, malformed/oversize, 600s embedded host stream roundtrip, legacy, stream bounds, race, trim, instance isolation and source deletion\n";
 }

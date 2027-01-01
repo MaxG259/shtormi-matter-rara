@@ -66,6 +66,20 @@ int main(int argc,char** argv){
   // v3 files do not acquire enabled FX. Corrupt patch opening cannot yield state.
   AssetSnapshot s{asset,ImportStatus::ready,DecodeError::none,1,100,20000};s.manual=ManualRoot{69,12};
   auto bytes=encodeSampleState(34.,false,s,p);auto result=decodeSampleState(bytes);CHECK(result&&result->params[pFilterOn]==1.&&result->params[pReverbDecay]==8.&&result->manual->cents==12);
+  auto v7=bytes;
+  v7.erase(v7.begin()+sampleHeaderV7,v7.begin()+sampleStateHeader);
+  putLE(v7,4,7,4);putLE(v7,8,v7.size(),4);
+  putLE(v7,v7.size()-4,checksum(std::span<const std::uint8_t>(v7).first(v7.size()-4)),4);
+  auto migrated=decodeSampleState(v7);
+  CHECK(migrated && migrated->params[pTimeMult]==1 && migrated->params[pGrSpacing]==100);
+  auto cues=std::make_shared<SampleAsset>(*asset);
+  cues->regions={0,500,1100};
+  auto withCues=s;
+  withCues.asset=cues;
+  auto stretched=p;
+  stretched[pTimeMult]=2.;
+  auto restoredCues=decodeSampleState(encodeSampleState(34.,false,withCues,stretched));
+  CHECK(restoredCues && restoredCues->asset->regions==cues->regions && restoredCues->params[pTimeMult]==2.);
   auto v3=bytes;v3.erase(v3.begin()+sampleHeaderV3,v3.begin()+sampleStateHeader);putLE(v3,4,3,4);putLE(v3,8,v3.size(),4);putLE(v3,v3.size()-4,checksum(std::span<const std::uint8_t>(v3).first(v3.size()-4)),4);
   auto earlier=decodeSampleState(v3);CHECK(earlier&&earlier->asset->samples==asset->samples&&earlier->params[pMix]==70.&&earlier->params[pFilterOn]==0.&&earlier->params[pDelayOn]==0.);
   auto v4=bytes;v4.erase(v4.begin()+sampleHeaderV4,v4.begin()+sampleStateHeader);putLE(v4,4,4,4);putLE(v4,8,v4.size(),4);putLE(v4,v4.size()-4,checksum(std::span<const std::uint8_t>(v4).first(v4.size()-4)),4);

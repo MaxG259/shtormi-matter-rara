@@ -23,7 +23,9 @@ enum ParamId : int { pGain=masterGainId,pAttack,pDecay,pSustain,pRelease,pLoop,p
   pPressureOn,pPressureLowFreq,pPressureHighFreq,pPressureLowThreshold,pPressureMidThreshold,pPressureHighThreshold,pPressureRatio,pPressureAttack,pPressureRelease,pPressureMakeup,pPressureMix,
   pExpansionOn,pExpansionWidth,pExpansionMonoFreq,pExpansionMonoAmount,pExpansionMix,
   pCeilingOn,pCeilingThreshold,pCeilingRelease,pPitchMode,pFxOrder,
-  paramCount };
+  pTimeMult,pGrAttack,pGrHold,pGrSpacing,pWaveSpacing,pGrPan,pGrDepth,pGrRate,
+  pGrKey,pTransientMode,pTransientHold,paramCount };
+inline constexpr int v7ParamCount=pFxOrder+1;
 inline constexpr int v3ParamCount=20,v4ParamCount=45,v5ParamCount=pRoute8Depth+1,v6ParamCount=pCeilingRelease+1;
 inline constexpr int modRouteCount=8;
 inline constexpr int routeSource(int n)noexcept{return pRoute1Source+n*3;}
@@ -63,11 +65,16 @@ inline constexpr std::array<ParamDef,paramCount> paramDefs{{
  {"PRESSURE On",0,0,1,1,""},{"Low Crossover",200,60,1000,1,"Hz"},{"High Crossover",3000,1000,12000,1,"Hz"},{"Low Threshold",-18,-60,0,.1,"dB"},{"Mid Threshold",-18,-60,0,.1,"dB"},{"High Threshold",-18,-60,0,.1,"dB"},{"Ratio",2,1,20,.1,"x"},{"Pressure Attack",10,.1,100,.1,"ms"},{"Pressure Release",100,10,1000,1,"ms"},{"Makeup",0,-12,18,.1,"dB"},{"Pressure Mix",100,0,100,.1,"%"},
  {"EXPANSION On",0,0,1,1,""},{"Stereo Width",100,0,200,.1,"%"},{"Mono Bass Frequency",120,40,400,1,"Hz"},{"Mono Bass Amount",100,0,100,.1,"%"},{"Expansion Mix",100,0,100,.1,"%"},
  {"CEILING On",0,0,1,1,""},{"Ceiling",-1,-12,0,.1,"dB"},{"Limiter Release",80,5,500,1,"ms"},
- {"Pitch Mode",0,0,1,1,""},{"FX Order",0,0,362879,1,""}
+ {"Pitch Mode",0,0,1,1,""},{"FX Order",0,0,362879,1,""},
+ {"Time multiplier",1,.25,4,.01,"x"},
+ {"Grain attack",0,0,100,.1,"%"},{"Grain hold",0,0,100,.1,"%"},
+ {"Grain spacing",100,25,400,.1,"%"},{"Wave spacing",100,-400,400,.1,"%"},
+ {"Grain pan",0,-100,100,.1,"%"},{"Pan depth",0,0,100,.1,"%"},{"Pan speed",1,.1,20,.1,"Hz"},
+ {"Key to",0,0,2,1,""},{"Transients",0,0,2,1,""},{"Transient hold",80,1,500,1,"ms"}
 }};
 using Params=std::array<double,paramCount>;
 inline constexpr bool boolParam(int i)noexcept{return i==pLoop||i==pReverse||i==pFreeze||i==pFilterOn||i==pTremOn||i==pTremSync||i==pChorusOn||i==pDelayOn||i==pDelaySync||i==pReverbOn||i==pCorrOn||i==pCrushOn||i==pRadianceOn||i==pPressureOn||i==pExpansionOn||i==pCeilingOn;}
-inline constexpr bool enumParam(int i)noexcept{return i==pShape||i==pFilterMode||i==pTremDivision||i==pDelayDivision||i==pPitchMode||i==pFxOrder||i==pCorrOS||i==pCrushBits||i==pVoiceMode||i==pLfo1Shape||i==pLfo2Shape||(i>=pRoute1Source&&i<=pRoute8Depth&&(i-pRoute1Source)%3!=2);}
+inline constexpr bool enumParam(int i)noexcept{return i==pGrKey||i==pTransientMode||i==pShape||i==pFilterMode||i==pTremDivision||i==pDelayDivision||i==pPitchMode||i==pFxOrder||i==pCorrOS||i==pCrushBits||i==pVoiceMode||i==pLfo1Shape||i==pLfo2Shape||(i>=pRoute1Source&&i<=pRoute8Depth&&(i-pRoute1Source)%3!=2);}
 inline constexpr Params defaults()noexcept{Params p{};for(std::size_t i=0;i<p.size();++i)p[i]=paramDefs[i].initial;return p;}
 inline bool validParams(const Params& p)noexcept{
  for(std::size_t i=0;i<p.size();++i){auto d=paramDefs[i];if(!std::isfinite(p[i])||p[i]<d.lo||p[i]>d.hi)return false;if((boolParam(int(i))||enumParam(int(i)))&&std::floor(p[i])!=p[i])return false;}return true;

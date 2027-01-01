@@ -48,7 +48,7 @@ inline PitchCandidates comparePitchWindow(std::span<const double> x,double rate)
 inline PitchEstimate analyzePitch(const SampleAsset& asset,std::uint32_t start,std::uint32_t end) {
   PitchEstimate output;
   if(!validShape(asset.rate,asset.channels,asset.frames)||asset.samples.size()!=std::size_t(asset.frames)*asset.channels||start>=end||end>asset.frames)return output;
-  // Bound analysis independently of the 60-second asset. Box-average decimation is off RT.
+  // Bound analysis independently of the 10-minute asset. Box-average decimation is off RT.
   const unsigned step=std::max(1u,asset.rate/12000u);const double rate=double(asset.rate)/step;
   const std::size_t limit=4096,available=(end-start)/step;
   const auto size=std::min(limit,available);if(size<2*std::size_t(std::ceil(rate/40.))+32)return output;

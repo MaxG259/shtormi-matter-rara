@@ -12,10 +12,10 @@ class IndependentPitch {
 public:
   void reset()noexcept{initialized_=false;age_=0;}
   template<class Read>
-  auto process(double timeline,double baseStep,double pitchStep,double period,double hostRate,Read read)noexcept{
+  auto process(double timeline,double baseStep,double pitchStep,double period,double hostRate,Read read,double maxHop=1e9)noexcept{
     if(std::abs(pitchStep-baseStep)<1e-10){reset();return read(timeline);}
     period=std::clamp(period,2.,4800.);
-    if(!initialized_){current_=incoming_=timeline;hop_=std::max(16,int(hostRate*.015));age_=0;initialized_=true;}
+    if(!initialized_){current_=incoming_=timeline;hop_=std::max(16,int(std::min(hostRate*.015,maxHop)));age_=0;initialized_=true;}
     if(age_==hop_){
       current_=incoming_;
       const auto target=timeline-(pitchStep-baseStep)*hop_*.5;

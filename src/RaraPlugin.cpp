@@ -5,6 +5,8 @@
 #include "IControls.h"
 #if IPLUG_EDITOR
 #include "RaraEditor.h"
+#include "Mp3Export.h"
+#include "SampleDropTarget.h"
 #endif
 #include <cstdio>
 using namespace iplug;
@@ -44,14 +46,22 @@ public:
       g.FillTriangle(ink,left-4,plot.T,left+4,plot.T,left,plot.T+7);
       g.FillTriangle(ink,right-4,plot.B,right+4,plot.B,right,plot.B-7);
     }
-    const char* status="Drop WAV / AIFF / MP3 / FLAC here";char buf[160]{};
+    if (!snap.asset) {
+      g.FillRect(ink,plot);
+      for (float x=plot.L+10;x<plot.R;x+=18)
+        g.DrawLine(IColor(65,107,141,98),x,plot.T,x,plot.B);
+      drawReticleCorners(g,plot,phosphor);
+      g.DrawText(IText(19.f,phosphor,"RaraUI"),snap.status==rara::ImportStatus::loading ? "READING AUDIO" : "[ + ]  DROP SAMPLE HERE",plot);
+    }
+    const char* status="WAV   /   AIFF   /   MP3   /   FLAC      +      10 MIN MAX";char buf[160]{};
     if(snap.status==rara::ImportStatus::loading)status="Loading sample...";
     else if(snap.status==rara::ImportStatus::error){
       switch(snap.error){
         case rara::DecodeError::limit:status="Unsupported size / rate / duration";break;
         case rara::DecodeError::unsupported:status="Unsupported audio format";break;
         case rara::DecodeError::nonfinite:status="Invalid sample values";break;
-        default:status="Import failed; previous sample kept";break;
+        case rara::DecodeError::io:status="Could not read file; previous sample kept";break;
+        default:status="Invalid audio data; previous sample kept";break;
       }
     }else if(snap.asset){std::snprintf(buf,sizeof(buf),"%.2fs  |  %.2f-%.2fs trim  |  %u Hz  |  %s  |  drag to trim",
       double(snap.asset->frames)/snap.asset->rate,double(snap.trimStart)/snap.asset->rate,double(snap.trimEnd)/snap.asset->rate,snap.asset->rate,snap.asset->channels==1?"mono":"stereo");status=buf;}
@@ -96,20 +106,31 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
     else if(id>=rara::pRoute1Source&&id<=rara::pRoute8Depth&&(id-rara::pRoute1Source)%3==0)GetParam(id)->InitEnum(d.name,0,{"Off","Env 2","LFO 1","LFO 2","Velocity","Mod wheel","Macro 1","Macro 2","Macro 3","Macro 4"});
     else if(id>=rara::pRoute1Source&&id<=rara::pRoute8Depth&&(id-rara::pRoute1Source)%3==1)GetParam(id)->InitEnum(d.name,0,{"Tune","Grain pitch","Position","Density","Spread","A/B mix","Cutoff","Level","Size","Spray"});
     else if(id==rara::pCorrOS)GetParam(id)->InitEnum(d.name,0,{"Off","2x","4x"});
+    else if(id==rara::pGrKey)GetParam(id)->InitEnum(d.name,0,{"Pitch","Percent","Regions"});
+    else if(id==rara::pTransientMode)GetParam(id)->InitEnum(d.name,0,{"Off","Regions","Detect"});
     else if(id==rara::pPitchMode)GetParam(id)->InitEnum(d.name,0,{"Classic","Independent"});
     else if(id==rara::pFxOrder||id==rara::pCrushBits)GetParam(id)->InitInt(d.name,int(d.initial),int(d.lo),int(d.hi),d.unit);
     else GetParam(id)->InitDouble(d.name,d.initial,d.lo,d.hi,d.step,d.unit);}
 #if IPLUG_EDITOR
-  mMakeGraphicsFunc=[this](){auto* g=MakeGraphics(*this,PLUG_WIDTH,PLUG_HEIGHT,PLUG_FPS,GetScaleForScreen(PLUG_WIDTH,PLUG_HEIGHT));g->SetScaleConstraints(.75f,2.f);return g;};
+  RECT area{};
+  float initialScale = 1.f;
+  if (SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0)) {
+    const float fit = std::min((area.right-area.left-48)/float(PLUG_WIDTH),
+                               (area.bottom-area.top-108)/float(PLUG_HEIGHT));
+    initialScale = std::clamp(std::floor(fit*40.f)/40.f,.75f,1.5f);
+  }
+  SetEditorSize(int(std::round(PLUG_WIDTH*initialScale)),int(std::round(PLUG_HEIGHT*initialScale)));
+  mMakeGraphicsFunc=[this,initialScale](){
+    auto* g=MakeGraphics(*this,PLUG_WIDTH,PLUG_HEIGHT,PLUG_FPS,initialScale);g->SetScaleConstraints(.75f,2.f);return g;};
   mLayoutFunc=[this](IGraphics* g){
     using namespace rara_ui;
     g->AttachPanelBackground(ink);g->EnableMouseOver(true);g->EnableKeyboardNavigation(true);
     if(!g->LoadFont("RaraUI","Arial",ETextStyle::Normal)){
       g->AttachControl(new IVSliderControl(IRECT(32,64,388,180),rara::pGain,"Master",DEFAULT_STYLE,false,EDirection::Horizontal));return;}
     const char* boldFont=g->LoadFont("RaraBold","Arial",ETextStyle::Bold)?"RaraBold":"RaraUI";
-    const auto txt=IText(12.f,ink,"RaraUI"),white=IText(12.f,paper,"RaraUI");
+    const auto txt=IText(14.f,ink,"RaraUI"),white=IText(14.f,paper,"RaraUI");
     const auto section=IText(16.f,ink,boldFont).WithAlign(EAlign::Near),sectionWhite=IText(16.f,paper,boldFont).WithAlign(EAlign::Near);
-    auto styleFor=[&](bool dark){return DEFAULT_STYLE.WithLabelText(dark?white:txt).WithValueText(dark?white:txt).WithDrawShadows(false).WithRoundness(0.14f)
+    auto styleFor=[&](bool dark){return DEFAULT_STYLE.WithLabelText(dark?white:txt).WithValueText(dark?white:txt).WithDrawShadows(false).WithRoundness(0.32f)
       .WithColor(kBG,IColor(0,0,0,0)).WithColor(kFG,dark?IColor(255,32,36,31):IColor(255,224,227,220))
       .WithColor(kPR,dark?IColor(255,55,79,41):IColor(255,211,231,191)).WithColor(kFR,dark?phosphorDim:IColor(255,60,101,44))
       .WithColor(kHL,phosphorWash).WithColor(kX1,dark?phosphor:IColor(255,66,112,47));};
@@ -130,28 +151,30 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
     else g->AttachControl(new ITextControl(IRECT(50,17,151,36),"SHTORMI",IText(13.f,paper,boldFont).WithAlign(EAlign::Near)));
     if(!hasHero)g->AttachControl(new ITextControl(IRECT(1070,123,1188,152),"VOL 1",IText(22.f,paper,boldFont)));
     g->AttachControl(new Meter(IRECT(940,8,1180,54),peakL_,peakR_,limiterReduction_,pressureReduction_,white),meterTag);
-    constexpr std::array<const char*,5> groups{"main","fx-a","fx-b","mod","order"};
+    constexpr std::array<const char*,4> groups{"main","fx","mod","order"};
     auto switchPage=[groups](IControl* c,int selected){auto* ui=c->GetUI();for(int n=0;n<int(groups.size());++n)ui->ForControlInGroup(groups[n],[n,selected](IControl* control){control->Hide(n!=selected);});ui->SetKeyboardFocus(c);ui->SetAllControlsDirty();};
-    const char* tabs[]{"MAIN","FX A","FX B","MOD","CHAIN"};
-    for(int n=0;n<5;++n){float x=20.f+n*118.f;g->AttachControl(new OpticButton(IRECT(x,176,x+110,210),[switchPage,n](IControl* c){switchPage(c,n);},tabs[n],darkStyle,true));}
+    const char* tabs[]{"MAIN","FX","MOD","CHAIN"};
+    for(int n=0;n<int(groups.size());++n){float x=20.f+n*144.f;g->AttachControl(new OpticButton(IRECT(x,176,x+136,210),[switchPage,n](IControl* c){switchPage(c,n);},tabs[n],darkStyle,true));}
     auto btnTop=[&](float x,float w,const char* name,IActionFunction cb){g->AttachControl(new OpticButton(IRECT(x,176,x+w,210),cb,name,darkStyle,true));};
     btnTop(628,88,"Open",[this](IControl* c){WDL_String file,path;c->GetUI()->PromptForFile(file,path,EFileAction::Open,"matter");if(file.GetLength())openPatch(std::filesystem::u8path(file.Get()));});
     btnTop(724,88,"Save",[this](IControl* c){WDL_String file,path;c->GetUI()->PromptForFile(file,path,EFileAction::Save,"matter");if(file.GetLength())savePatch(std::filesystem::u8path(file.Get()));});
     btnTop(820,82,"Undo",[this](IControl*){undoRedo(false);});btnTop(910,82,"Redo",[this](IControl*){undoRedo(true);});btnTop(1000,180,"Randomize texture",[this](IControl*){randomize();});
-    g->AttachControl(new ITextControl(IRECT(12,770,1188,796),patchMessage_.c_str(),white),patchTag);
+    g->AttachControl(new ITextControl(IRECT(185,770,900,796),patchMessage_.c_str(),white),patchTag);
+    g->AttachControl(new OpticButton(IRECT(910,768,1040,798),[this](IControl*){startExport();},"Export MP3",darkStyle,true));
+    g->AttachControl(new ExportDrag(IRECT(1050,768,1172,798),dragPath_));
     auto attach=[&](IControl* c,int page,int tag=kNoTag){g->AttachControl(c,tag,groups[page]);if(page)c->Hide(true);};
     auto panel=[&](int page,IRECT r,bool dark){attach(new Panel(r,dark?ink:paper),page);};
     // The active underline belongs to its page, so visibility follows keyboard and mouse changes.
-    for(int page=0;page<5;++page){const float x=20.f+page*118.f;panel(page,IRECT(x,211,x+110,214),false);}
+    for(int page=0;page<int(groups.size());++page){const float x=20.f+page*144.f;attach(new Panel(IRECT(x,209,x+136,214),phosphor),page);}
     auto label=[&](int page,IRECT r,const char* name,bool dark=false){auto* c=new ITextControl(r,name,dark?sectionWhite:section);c->SetIgnoreMouse(true);attach(c,page);};
     auto knob=[&](int page,IRECT r,int id,const char* name,bool dark=false){
-      auto style=(dark?darkStyle:lightStyle).WithValueText(IText(r.W()<80.f?10.f:11.f,paper,"RaraUI"))
-        .WithLabelText(IText(11.f,dark?paper:ink,boldFont));
+      auto style=(dark?darkStyle:lightStyle).WithValueText(IText(r.W()<80.f?10.f:13.f,paper,"RaraUI"))
+        .WithLabelText(IText(r.W()<80.f?11.f:13.f,dark?paper:ink,boldFont));
       attach(new MetalKnob(r,id,name,style),page);
     };
     auto toggle=[&](int page,IRECT r,int id,const char* name,bool dark=false){attach(new OpticToggle(r,id,name,dark?darkStyle:lightStyle,dark),page);};
     auto button=[&](int page,IRECT r,const char* name,IActionFunction cb,bool dark=false){attach(new OpticButton(r,cb,name,dark?darkStyle:lightStyle,dark),page);};
-    panel(0,IRECT(0,218,460,765),false);panel(0,IRECT(460,218,830,765),true);panel(0,IRECT(830,218,1200,765),false);
+    panel(0,IRECT(0,218,460,765),false);panel(0,IRECT(460,218,900,765),true);panel(0,IRECT(900,218,1200,765),false);
     label(0,IRECT(20,224,175,252),"/ SAMPLE");
     button(0,IRECT(182,224,315,252),"Load sample",[this](IControl* c){WDL_String file,path;c->GetUI()->PromptForFile(file,path,EFileAction::Open,"wav aif aiff aifc mp3 flac");if(file.GetLength())try{assets_.submit(std::filesystem::u8path(file.Get()));}catch(...){patchStatus("Could not start import");}});
     button(0,IRECT(321,224,440,252),"Clear",[this](IControl*){assets_.clearSample();});
@@ -169,70 +192,149 @@ RaraPlugin::RaraPlugin(const InstanceInfo& info):Plugin(info,MakeConfig(rara::pa
     label(0,IRECT(20,605,440,631),"/ SAMPLER");
     knob(0,IRECT(20,635,119,725),rara::pTune,"TUNE");knob(0,IRECT(125,635,224,725),rara::pCrossfade,"LOOP FADE");knob(0,IRECT(230,635,329,725),rara::pPitchMode,"PITCH MODE");knob(0,IRECT(335,635,434,725),rara::pGain,"MASTER");
     toggle(0,IRECT(20,729,144,758),rara::pLoop,"LOOP");toggle(0,IRECT(150,729,274,758),rara::pReverse,"REVERSE");
-    label(0,IRECT(480,224,810,252),"/ GRANULAR",true);
-    knob(0,IRECT(488,265,641,381),rara::pPosition,"POSITION",true);knob(0,IRECT(649,265,802,381),rara::pSize,"SIZE",true);
-    knob(0,IRECT(488,385,641,501),rara::pDensity,"DENSITY",true);knob(0,IRECT(649,385,802,501),rara::pSpray,"SPRAY",true);
-    const int miniIds[]{rara::pGrainPitch,rara::pSpeed,rara::pShape,rara::pSpread,rara::pRandom};const char* miniNames[]{"PITCH","SPEED","SHAPE","SPREAD","RANDOM"};
-    for(int n=0;n<5;++n){float x=472.f+n*70.f;knob(0,IRECT(x,505,x+68,579),miniIds[n],miniNames[n],true);}
-    toggle(0,IRECT(569,584,721,617),rara::pFreeze,"FREEZE",true);
-    panel(0,IRECT(499,622,791,623),false);
-    label(0,IRECT(480,627,566,653),"/ BLEND",true);
-    knob(0,IRECT(526,634,764,762),rara::pMix,"SAMPLER / GRANULAR",true);
-    struct Quick{const char* name;int enable;std::array<int,3> ids;std::array<const char*,3> names;};
-    const Quick quick[]{
-      {"CORROSION",rara::pCorrOn,{rara::pCorrMidDrive,rara::pCorrMidTone,rara::pCorrMidMix},{"DRIVE","TONE","MIX"}},
-      {"DECAY",rara::pCrushOn,{rara::pCrushRate,rara::pCrushBits,rara::pCrushMix},{"RATE","BITS","MIX"}},
-      {"CHORUS",rara::pChorusOn,{rara::pChorusDepth,rara::pChorusRate,rara::pChorusMix},{"DEPTH","RATE","MIX"}},
-      {"TREMOLO",rara::pTremOn,{rara::pTremRate,rara::pTremDepth,rara::pTremMix},{"RATE","DEPTH","MIX"}},
-      {"DELAY",rara::pDelayOn,{rara::pDelayTime,rara::pDelayFeedback,rara::pDelayMix},{"TIME","FB","MIX"}},
-      {"REVERB",rara::pReverbOn,{rara::pReverbDecay,rara::pReverbDamp,rara::pReverbMix},{"DECAY","DAMP","MIX"}}
+    toggle(0,IRECT(280,729,440,758),rara::pFreeze,"HOLD");
+    label(0,IRECT(480,228,690,260),"GRAINS",true);
+    button(0,IRECT(706,228,880,260),"Granular 100%",[this](IControl*){
+      auto before=parameterValues(),after=before;
+      after[rara::pMix]=100.;
+      applyUiParams(before,after,true);
+    },true);
+    struct Dial {int id;const char* title;};
+    constexpr Dial grains[]{
+      {rara::pPosition,"START"},{rara::pSize,"SIZE"},{rara::pDensity,"DENSITY"},{rara::pSpray,"SPRAY"},
+      {rara::pGrAttack,"ATTACK"},{rara::pGrHold,"HOLD"},{rara::pGrSpacing,"GRAIN GAP"},{rara::pWaveSpacing,"WAVE STEP"},
+      {rara::pGrPan,"PAN"},{rara::pGrDepth,"DEPTH"},{rara::pGrRate,"RATE"},{rara::pSpread,"SPREAD"},
+      {rara::pRandom,"RANDOM"},{rara::pShape,"SHAPE"},{rara::pGrainPitch,"PITCH"},{rara::pMix,"BLEND"}};
+    for(int n=0;n<16;++n){
+      const float x=476.f+103.f*(n%4),y=269.f+123.f*(n/4);
+      if(n&&n%4==0)panel(0,IRECT(480,y-7,880,y-6),false);
+      knob(0,IRECT(x,y,x+99,y+108),grains[n].id,grains[n].title,true);
+    }
+    label(0,IRECT(920,228,1180,260),"TIME");
+    knob(0,IRECT(920,269,1046,397),rara::pTimeMult,"TIME MULT");
+    knob(0,IRECT(1054,269,1180,397),rara::pSpeed,"SCAN SPEED");
+    for(int n=0;n<3;++n){
+      const float x=920.f+n*89.f;
+      const char* names[]{"0.5x","1x","2x"};
+      button(0,IRECT(x,408,x+82,444),names[n],[this,n](IControl*){
+        auto p=parameterValues(),next=p;next[rara::pTimeMult]=n==0?.5:double(n);applyUiParams(p,next,true);
+      });
+    }
+    panel(0,IRECT(920,469,1180,470),true);
+    label(0,IRECT(920,484,1180,516),"TRANSIENTS");
+    knob(0,IRECT(920,524,1046,637),rara::pTransientMode,"MODE");
+    knob(0,IRECT(1054,524,1180,637),rara::pTransientHold,"HOLD TIME");
+    knob(0,IRECT(920,645,1180,755),rara::pGrKey,"KEY TO");
+    for(int page=1;page<int(groups.size());++page)panel(page,IRECT(0,218,1200,765),false);
+    panel(1,IRECT(599,230,600,753),true);
+    auto fxRow=[&](int column,int row,const char* name,int on,std::initializer_list<Dial> dials){
+      const float left=column*600.f+14.f,y=224.f+row*90.f;
+      if(row)panel(1,IRECT(left,y-3,left+572,y-2),true);
+      if(on>=0)toggle(1,IRECT(left,y+19,left+106,y+63),on,name);
+      else label(1,IRECT(left,y+19,left+106,y+63),name);
+      const float stride=456.f/float(dials.size());
+      int index=0;
+      for(auto dial:dials){
+        const float x=left+116.f+stride*index++;
+        knob(1,IRECT(x,y,x+stride-2,y+84),dial.id,dial.title);
+      }
     };
-    for(int n=0;n<6;++n){float y=225.f+n*89.f;
-      if(n)panel(0,IRECT(846,y-4,1185,y-3),true);
-      toggle(0,IRECT(844,y+20,953,y+62),quick[n].enable,quick[n].name);
-      for(int k=0;k<3;++k){float x=956.f+k*78.f;knob(0,IRECT(x,y,x+76,y+83),quick[n].ids[k],quick[n].names[k]);}}
-    for(int page=1;page<=4;++page)panel(page,IRECT(0,218,1200,765),false);
-    auto fxRow=[&](int page,int row,const char* name,int on,std::initializer_list<int> ids){float y=222.f+row*90.f;
-      label(page,IRECT(20,y,151,y+28),name);if(on>=0)toggle(page,IRECT(20,y+33,151,y+68),on,"ENABLE");
-      unsigned n=0;for(int id:ids){float x=157.f+n++*113.f;knob(page,IRECT(x,y,x+109,y+86),id,rara::paramDefs[id].name);}};
-    fxRow(1,0,"FILTER",rara::pFilterOn,{rara::pFilterMode,rara::pCutoff,rara::pResonance,rara::pFilterMix});
-    fxRow(1,1,"CORROSION",rara::pCorrOn,{rara::pCorrMidDrive,rara::pCorrSideDrive,rara::pCorrMidTone,rara::pCorrSideTone,rara::pCorrMidMix,rara::pCorrSideMix,rara::pCorrOS});
-    fxRow(1,2,"BANDS",-1,{rara::pCorrCross,rara::pCorrLow,rara::pCorrHigh,rara::pCorrComp});
-    fxRow(1,3,"DECAY",rara::pCrushOn,{rara::pCrushBits,rara::pCrushRate,rara::pCrushJitter,rara::pCrushDither,rara::pCrushFilter,rara::pCrushMix});
-    fxRow(1,4,"CHORUS",rara::pChorusOn,{rara::pChorusRate,rara::pChorusDepth,rara::pChorusMix});
-    fxRow(1,5,"TREMOLO",rara::pTremOn,{rara::pTremRate,rara::pTremDepth,rara::pTremSync,rara::pTremDivision,rara::pTremMix});
-    fxRow(2,0,"DELAY",rara::pDelayOn,{rara::pDelayTime,rara::pDelayFeedback,rara::pDelaySync,rara::pDelayDivision,rara::pDelayMix});
-    fxRow(2,1,"REVERB",rara::pReverbOn,{rara::pReverbDecay,rara::pReverbDamp,rara::pReverbMix});
-    fxRow(2,2,"RADIANCE",rara::pRadianceOn,{rara::pRadianceDrive,rara::pRadianceFreq,rara::pRadianceMix,rara::pRadianceGain});
-    fxRow(2,3,"PRESSURE",rara::pPressureOn,{rara::pPressureLowFreq,rara::pPressureHighFreq,rara::pPressureLowThreshold,rara::pPressureMidThreshold,rara::pPressureHighThreshold,rara::pPressureRatio});
-    fxRow(2,4,"DYNAMICS",-1,{rara::pPressureAttack,rara::pPressureRelease,rara::pPressureMakeup,rara::pPressureMix});
-    fxRow(2,5,"EXPANSION",rara::pExpansionOn,{rara::pExpansionWidth,rara::pExpansionMonoFreq,rara::pExpansionMonoAmount,rara::pExpansionMix});
+    fxRow(0,0,"FILTER",rara::pFilterOn,{{rara::pFilterMode,"Mode"},{rara::pCutoff,"Cutoff"},{rara::pResonance,"Res"},{rara::pFilterMix,"Mix"}});
+    fxRow(0,1,"CORROSION",rara::pCorrOn,{{rara::pCorrMidDrive,"M-Drive"},{rara::pCorrSideDrive,"S-Drive"},{rara::pCorrMidTone,"M-Tone"},{rara::pCorrSideTone,"S-Tone"},{rara::pCorrMidMix,"M-Mix"},{rara::pCorrSideMix,"S-Mix"},{rara::pCorrOS,"OS"}});
+    fxRow(0,2,"BANDS",-1,{{rara::pCorrCross,"Cross"},{rara::pCorrLow,"Low"},{rara::pCorrHigh,"High"},{rara::pCorrComp,"Comp"}});
+    fxRow(0,3,"DECAY",rara::pCrushOn,{{rara::pCrushBits,"Bits"},{rara::pCrushRate,"Rate"},{rara::pCrushJitter,"Jitter"},{rara::pCrushDither,"Dither"},{rara::pCrushFilter,"Filter"},{rara::pCrushMix,"Mix"}});
+    fxRow(0,4,"CHORUS",rara::pChorusOn,{{rara::pChorusRate,"Rate"},{rara::pChorusDepth,"Depth"},{rara::pChorusMix,"Mix"}});
+    fxRow(0,5,"TREMOLO",rara::pTremOn,{{rara::pTremRate,"Rate"},{rara::pTremDepth,"Depth"},{rara::pTremSync,"Sync"},{rara::pTremDivision,"Division"},{rara::pTremMix,"Mix"}});
+    fxRow(1,0,"DELAY",rara::pDelayOn,{{rara::pDelayTime,"Time"},{rara::pDelayFeedback,"FB"},{rara::pDelaySync,"Sync"},{rara::pDelayDivision,"Division"},{rara::pDelayMix,"Mix"}});
+    fxRow(1,1,"REVERB",rara::pReverbOn,{{rara::pReverbDecay,"Decay"},{rara::pReverbDamp,"Damp"},{rara::pReverbMix,"Mix"}});
+    fxRow(1,2,"RADIANCE",rara::pRadianceOn,{{rara::pRadianceDrive,"Drive"},{rara::pRadianceFreq,"Freq"},{rara::pRadianceMix,"Mix"},{rara::pRadianceGain,"Gain"}});
+    fxRow(1,3,"PRESSURE",rara::pPressureOn,{{rara::pPressureLowFreq,"Low-X"},{rara::pPressureHighFreq,"High-X"},{rara::pPressureLowThreshold,"Low"},{rara::pPressureMidThreshold,"Mid"},{rara::pPressureHighThreshold,"High"},{rara::pPressureRatio,"Ratio"}});
+    fxRow(1,4,"DYNAMICS",-1,{{rara::pPressureAttack,"Attack"},{rara::pPressureRelease,"Release"},{rara::pPressureMakeup,"Makeup"},{rara::pPressureMix,"Mix"}});
+    fxRow(1,5,"EXPANSION",rara::pExpansionOn,{{rara::pExpansionWidth,"Width"},{rara::pExpansionMonoFreq,"Freq"},{rara::pExpansionMonoAmount,"Amount"},{rara::pExpansionMix,"Mix"}});
+    auto modRow=[&](int row,const char* name,std::initializer_list<int> ids){
+      const float y=222.f+row*90.f;
+      label(2,IRECT(20,y,151,y+28),name);
+      int n=0;for(int id:ids){float x=157.f+n++*113.f;knob(2,IRECT(x,y,x+109,y+86),id,rara::paramDefs[id].name);}
+    };
     // Ceiling controls share chain page with fixed-last position.
-    fxRow(3,0,"VOICE",-1,{rara::pVoiceMode,rara::pGlide,rara::pModAttack,rara::pModDecay,rara::pModSustain,rara::pModRelease});
-    fxRow(3,1,"MODULATION",-1,{rara::pLfo1Rate,rara::pLfo1Shape,rara::pLfo2Rate,rara::pLfo2Shape,rara::pMacro1,rara::pMacro2,rara::pMacro3,rara::pMacro4});
-    label(3,IRECT(20,405,1180,433),"/ MODULATION MATRIX  |  SOURCE -> TARGET / DEPTH");
+    modRow(0,"VOICE",{rara::pVoiceMode,rara::pGlide,rara::pModAttack,rara::pModDecay,rara::pModSustain,rara::pModRelease});
+    modRow(1,"MODULATION",{rara::pLfo1Rate,rara::pLfo1Shape,rara::pLfo2Rate,rara::pLfo2Shape,rara::pMacro1,rara::pMacro2,rara::pMacro3,rara::pMacro4});
+    label(2,IRECT(20,405,1180,433),"/ MODULATION MATRIX  |  SOURCE -> TARGET / DEPTH");
     for(int n=0;n<rara::modRouteCount;++n){const float x=20.f+(n/4)*580.f,y=438.f+(n%4)*78.f;
-      char name[16]{};std::snprintf(name,sizeof(name),"ROUTE %d",n+1);label(3,IRECT(x,y,x+106,y+74),name);
-      knob(3,IRECT(x+112,y,x+258,y+74),rara::routeSource(n),"SOURCE");
-      knob(3,IRECT(x+264,y,x+410,y+74),rara::routeTarget(n),"TARGET");
-      knob(3,IRECT(x+416,y,x+560,y+74),rara::routeDepth(n),"DEPTH");}
-    label(4,IRECT(24,225,600,263),"/ FX ORDER  |  MOVE MODULES");
-    for(unsigned n=0;n<9;++n){float y=268.f+n*44.f;attach(new OrderLabel(IRECT(30,y,425,y+40),n,section),4);
-      if(n>0)button(4,IRECT(430,y,510,y+40),"UP",[this,n](IControl*){moveEffect(n,-1);});
-      if(n<8)button(4,IRECT(520,y,600,y+40),"DOWN",[this,n](IControl*){moveEffect(n,1);});}
-    label(4,IRECT(30,670,600,708),"10   CEILING  |  FIXED LAST");
-    label(4,IRECT(650,225,1180,263),"/ CEILING");
-    toggle(4,IRECT(650,273,840,308),rara::pCeilingOn,"LIMITER");
-    knob(4,IRECT(650,324,820,454),rara::pCeilingThreshold,"CEILING");
-    knob(4,IRECT(830,324,1000,454),rara::pCeilingRelease,"RELEASE");
-    label(4,IRECT(650,490,1180,540),"24 SAMPLES FIXED LATENCY");
-    label(4,IRECT(650,548,1180,598),"FILTER STAYS PER VOICE");
+      char name[16]{};std::snprintf(name,sizeof(name),"ROUTE %d",n+1);label(2,IRECT(x,y,x+106,y+74),name);
+      knob(2,IRECT(x+112,y,x+258,y+74),rara::routeSource(n),"SOURCE");
+      knob(2,IRECT(x+264,y,x+410,y+74),rara::routeTarget(n),"TARGET");
+      knob(2,IRECT(x+416,y,x+560,y+74),rara::routeDepth(n),"DEPTH");}
+    label(3,IRECT(24,225,600,263),"/ FX ORDER  |  MOVE MODULES");
+    for(unsigned n=0;n<9;++n){float y=268.f+n*44.f;attach(new OrderLabel(IRECT(30,y,425,y+40),n,section),3);
+      if(n>0)button(3,IRECT(430,y,510,y+40),"UP",[this,n](IControl*){moveEffect(n,-1);});
+      if(n<8)button(3,IRECT(520,y,600,y+40),"DOWN",[this,n](IControl*){moveEffect(n,1);});}
+    label(3,IRECT(30,670,600,708),"10   CEILING  |  FIXED LAST");
+    label(3,IRECT(650,225,1180,263),"/ CEILING");
+    toggle(3,IRECT(650,273,840,308),rara::pCeilingOn,"LIMITER");
+    knob(3,IRECT(650,324,820,454),rara::pCeilingThreshold,"CEILING");
+    knob(3,IRECT(830,324,1000,454),rara::pCeilingRelease,"RELEASE");
+    label(3,IRECT(650,490,1180,540),"24 SAMPLES FIXED LATENCY");
+    label(3,IRECT(650,548,1180,598),"FILTER STAYS PER VOICE");
+    for (int direction : {-1,1}) {
+      const float x = direction < 0 ? 20.f : 100.f;
+      g->AttachControl(new OpticButton(IRECT(x,768,x+76,798),[direction](IControl* c){
+        auto* ui = c->GetUI();
+        ui->Resize(PLUG_WIDTH,PLUG_HEIGHT,std::clamp(ui->GetDrawScale()+direction*.125f,.75f,2.f));
+      },direction < 0 ? "UI  -" : "UI  +",darkStyle,true));
+    }
     g->AttachCornerResizer(EUIResizerMode::Scale,false);
   };
 
 #endif
 }
 #if IPLUG_EDITOR
+RaraPlugin::~RaraPlugin(){
+  cancelExport_.store(true);
+  if(exportWorker_.joinable())exportWorker_.join();
+}
+void RaraPlugin::startExport(){
+  if(exportStatus_.load()!=ExportStatus::idle || !GetUI())return;
+  auto sample=assets_.snapshot();
+  if(!sample.asset || sample.status==rara::ImportStatus::loading){
+    patchStatus("Load a sample before export");
+    return;
+  }
+  WDL_String file,dir;
+  GetUI()->PromptForFile(file,dir,EFileAction::Save,"mp3");
+  if(!file.GetLength())return;
+  try {
+    exportPath_=std::filesystem::u8path(file.Get());
+    if(_wcsicmp(exportPath_.extension().c_str(),L".mp3")!=0){
+      patchStatus("Choose an .mp3 filename");
+      return;
+    }
+    rara::PlaybackView view{sample.asset,sample.trimStart,sample.trimEnd,sample.root(),1,
+                            sample.pitch.certain?sample.pitch.hz:0.};
+    dragPath_.clear();
+    if(auto* ui=GetUI())ui->SetAllControlsDirty();
+    exportStatus_=ExportStatus::running;
+    patchStatus("Rendering MP3 at root note...");
+    exportWorker_=std::thread([this,view,params=parameterValues(),tempo=GetTempo()]{
+      bool ok=false;
+      try {ok=rara::exportMp3(exportPath_,view,params,tempo,cancelExport_);}
+      catch (...) {}
+      exportStatus_=ok?ExportStatus::saved:ExportStatus::failed;
+    });
+  } catch (...) {
+    exportStatus_=ExportStatus::idle;
+    patchStatus("Could not start MP3 export");
+  }
+}
+void RaraPlugin::OnUIOpen() {
+  Plugin::OnUIOpen();
+  if (auto* ui = GetUI(); ui && !dropTarget_)
+    dropTarget_ = rara_ui::SampleDropTarget::attach(static_cast<HWND>(ui->GetWindow()), assets_);
+}
+void RaraPlugin::OnUIClose() {
+  if (auto* target = std::exchange(dropTarget_, nullptr)) target->detach();
+  Plugin::OnUIClose();
+}
 void RaraPlugin::syncHistory(){
   const auto epoch=restoreEpoch_.load();std::weak_ptr<const rara::SampleAsset> now=assets_.snapshot().asset;
   if(epoch!=historyEpoch_||historyAsset_.owner_before(now)||now.owner_before(historyAsset_)){historyEpoch_=epoch;historyAsset_=now;history_.clear();gesturing_.fill(false);}
@@ -319,6 +421,19 @@ void RaraPlugin::openPatch(const std::filesystem::path& path){
 
 rara::Params RaraPlugin::parameterValues()const noexcept{rara::Params p{};for(int i=0;i<rara::paramCount;++i)p[i]=GetParam(i)->Value();return p;}
 void RaraPlugin::OnIdle(){
+#if IPLUG_EDITOR
+  const auto status=exportStatus_.load();
+  if(status==ExportStatus::saved || status==ExportStatus::failed){
+    exportWorker_.join();
+    exportStatus_=ExportStatus::idle;
+    if(status==ExportStatus::saved){
+      auto utf8=exportPath_.u8string();
+      dragPath_.assign(reinterpret_cast<const char*>(utf8.data()),utf8.size());
+      patchStatus("MP3 saved  /  Drag MP3 to the Playlist");
+    }else patchStatus("MP3 export failed");
+    if(auto* ui=GetUI())ui->SetAllControlsDirty();
+  }
+#endif
   auto s=assets_.snapshot();
 #if IPLUG_EDITOR
   if(auto* g=GetUI()){if(auto* c=g->GetControlWithTag(heroTag))c->SetDirty(false);if(auto* c=g->GetControlWithTag(meterTag))c->SetDirty(false);}

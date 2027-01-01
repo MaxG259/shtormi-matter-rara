@@ -3,6 +3,7 @@
 #include "SamplerCore.h"
 #include "AssetService.h"
 #include "ParameterHistory.h"
+namespace rara_ui { class SampleDropTarget; }
 class RaraPlugin final : public iplug::Plugin {
 public:
   explicit RaraPlugin(const iplug::InstanceInfo& info);
@@ -15,6 +16,9 @@ public:
 #endif
   void OnIdle() override;
 #if IPLUG_EDITOR
+  ~RaraPlugin() override;
+  void OnUIOpen() override;
+  void OnUIClose() override;
   void BeginInformHostOfParamChangeFromUI(int id) override;
   void EndInformHostOfParamChangeFromUI(int id) override;
   void SendParameterValueFromUI(int id,double normalized) override;
@@ -39,6 +43,14 @@ private:
   static_assert(std::atomic<float>::is_always_lock_free);
   std::atomic<float> peakL_{0.f},peakR_{0.f},limiterReduction_{0.f},pressureReduction_{0.f};
 #if IPLUG_EDITOR
+  enum class ExportStatus { idle, running, saved, failed };
+  std::atomic<ExportStatus> exportStatus_{ExportStatus::idle};
+  std::atomic<bool> cancelExport_{false};
+  std::thread exportWorker_;
+  std::filesystem::path exportPath_;
+  std::string dragPath_;
+  void startExport();
+  rara_ui::SampleDropTarget* dropTarget_ = nullptr;
   rara::ParameterHistory history_;
   std::array<bool,rara::paramCount> gesturing_{};
   rara::Params gestureBefore_=rara::defaults();

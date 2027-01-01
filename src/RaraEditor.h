@@ -10,13 +10,18 @@
 namespace rara_ui {
 using namespace iplug;
 using namespace igraphics;
-inline const IColor paper(255,244,244,242),ink(255,15,16,17),line(255,160,161,160),silver(255,214,214,212);
+inline const IColor paper(255,240,241,238),ink(255,21,23,23),line(255,160,161,160),silver(255,214,214,212);
 inline const IColor phosphor(255,182,255,101),phosphorDim(190,83,133,61),phosphorWash(72,159,236,86);
 class Panel final:public IControl {
   IColor color_;
 public:
   Panel(IRECT r,IColor color):IControl(r),color_(color){SetIgnoreMouse(true);}
-  void Draw(IGraphics& g)override{g.FillRect(color_,mRECT);}
+  void Draw(IGraphics& g)override{g.FillRect(color_,mRECT);
+    if(mRECT.H()>100){
+      g.FillRect(phosphor,IRECT(mRECT.L,mRECT.T,mRECT.L+4,mRECT.B));
+      for(float x=mRECT.R-64;x<mRECT.R-10;x+=8)
+        g.DrawLine(IColor(110,121,138,114),x,mRECT.T+4,x+5,mRECT.T,nullptr,3.f);
+    }}
 };
 class Logo final:public IControl {
   IBitmap bitmap_;
@@ -32,14 +37,31 @@ inline void drawReticleCorners(IGraphics& g,const IRECT& bounds,const IColor& co
   g.DrawLine(color,r.L,r.B-len,r.L,r.B,nullptr,stroke);g.DrawLine(color,r.L,r.B,r.L+len,r.B,nullptr,stroke);
   g.DrawLine(color,r.R-len,r.B,r.R,r.B,nullptr,stroke);g.DrawLine(color,r.R,r.B-len,r.R,r.B,nullptr,stroke);
 }
+class ExportDrag final : public IControl {
+  const std::string& path_;
+public:
+  ExportDrag(IRECT bounds,const std::string& path):IControl(bounds),path_(path){
+    SetAccessibleLabel("Drag exported MP3 to Playlist");
+  }
+  void Draw(IGraphics& g) override {
+    g.FillRoundRect(path_.empty()?IColor(255,43,47,45):phosphor,mRECT,6.f);
+    g.DrawText(IText(14.f,path_.empty()?silver:ink,"RaraUI"),"Drag MP3",mRECT);
+  }
+  void OnMouseDown(float,float,const IMouseMod&) override {
+    if(!path_.empty()){
+      auto path=path_;
+      GetUI()->InitiateExternalFileDragDrop(path.c_str(),mRECT);
+    }
+  }
+};
 class OpticButton final:public IVButtonControl {
   bool dark_;
 public:
   OpticButton(const IRECT& r,IActionFunction action,const char* label,const IVStyle& style,bool dark)
-    :IVButtonControl(r,action,label,style),dark_(dark){}
+    :IVButtonControl(r,[action](IControl* c){c->SetValue(0.);if(action)action(c);},label,style),dark_(dark){}
   void DrawWidget(IGraphics& g)override{
     IVButtonControl::DrawWidget(g);
-    drawReticleCorners(g,mWidgetBounds,dark_?phosphor:IColor(255,61,103,43));
+    g.DrawRoundRect(dark_?IColor(110,155,167,155):IColor(70,50,59,48),mWidgetBounds,5.f);
   }
 };
 class OpticToggle final:public IVToggleControl {
@@ -49,7 +71,10 @@ public:
     :IVToggleControl(r,id,label,style),dark_(dark){}
   void DrawWidget(IGraphics& g)override{
     IVToggleControl::DrawWidget(g);
-    drawReticleCorners(g,mWidgetBounds,dark_?phosphor:IColor(255,61,103,43));
+    if (GetValue() > .5)
+      g.FillRect(dark_ ? phosphor : IColor(255,57,104,34),
+                 IRECT(mWidgetBounds.L+5,mWidgetBounds.T+5,mWidgetBounds.L+9,mWidgetBounds.B-5));
+    g.DrawRoundRect(dark_?IColor(110,155,167,155):IColor(70,50,59,48),mWidgetBounds,5.f);
   }
 };
 class MetalKnob final:public IVKnobControl {

@@ -78,8 +78,10 @@ int main(int argc,char** argv){
     corrupt=f.encoded;corrupt.pop_back();CHECK(!rara::decodeFlac(corrupt).asset);
     corrupt=f.encoded;corrupt[5]=0xff;CHECK(!rara::decodeFlac(corrupt).asset);
   }
-  auto max=makeFlac(96000,2,16,96000*60,true);
-  auto decoded=rara::decodeFlac(max.encoded);CHECK(decoded.asset&&decoded.asset->frames==96000*60);
-  auto tooLong=makeFlac(96000,2,16,96000*61,true);CHECK(rara::decodeFlac(tooLong.encoded).error==rara::DecodeError::limit);
-  std::cout<<"PASS FLAC PCM exact 16/24-bit, digest/corrupt/truncated, 60s/61s limits, embedded state\n";
+  auto overSixty=makeFlac(96000,2,16,96000*61,true);
+  auto decodedPastMinute=rara::decodeFlac(overSixty.encoded);CHECK(decodedPastMinute.asset&&decodedPastMinute.asset->frames==96000*61);
+  auto max=makeFlac(96000,2,16,96000*600,true);
+  auto decoded=rara::decodeFlac(max.encoded);CHECK(decoded.asset&&decoded.asset->frames==96000*600);
+  auto tooLong=makeFlac(96000,2,16,96000*601,true);CHECK(rara::decodeFlac(tooLong.encoded).error==rara::DecodeError::limit);
+  std::cout<<"PASS FLAC PCM exact 16/24-bit, digest/corrupt/truncated, 61s/600s accepted, 601s rejected, embedded state\n";
 }
